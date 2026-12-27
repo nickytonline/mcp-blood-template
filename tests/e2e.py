@@ -13,10 +13,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "server"
 SKILL = "skill://example-server/"
+UI = "ui://echo"
+HTML = ROOT / "widgets/static/echo.html"
+MIME = "text/html;profile=mcp-app"
 MODERN = "2026-07-28"
 VERSIONS = [MODERN, "2025-11-25", "2025-06-18"]
 ENV = dict(os.environ, HOST="127.0.0.1", SERVER_NAME="e2e", SERVER_VERSION="1.0",
-           SKILLS_DIR=str(ROOT / "skills"), LOG_LEVEL="info")
+           SKILLS_DIR=str(ROOT / "skills"), WIDGETS_DIR=str(HTML.parent), LOG_LEVEL="info")
 
 
 def rpc(method, params, modern=True):
@@ -118,6 +121,38 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(echo["structuredContent"], {"echo": message})
         self.assertEqual(json.loads(echo["content"][0]["text"]), echo["structuredContent"])
 
+    def test_public_widget_and_mcp_resource(self):
+        tools = {t["name"]: t for t in self.modern("tools/list")["tools"]}
+        self.assertEqual(tools["echo"]["_meta"]["ui"]["resourceUri"], UI)
+        self.assertNotIn("_meta", tools["skill_manifest"])
+        resources = {r["uri"]: r for r in self.modern("resources/list")["resources"]}
+        self.assertEqual(resources[UI]["mimeType"], MIME)
+        html = HTML.read_bytes()
+        self.assertEqual(resources[UI]["size"], len(html))
+        resource = self.modern("resources/read", uri=UI)["contents"][0]
+        self.assertEqual(resource["mimeType"], MIME)
+        self.assertEqual(resource["text"].encode(), html)
+        headers, body = self.request("GET", "/widgets/echo.html", headers={"Origin": "null"})
+        self.assertEqual(body, html)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
+        self.assertNotIn("Set-Cookie", headers)
+        self.assertNotIn("Access-Control-Allow-Credentials", headers)
+        for path in ["SKILL.md", "src/echo.ts", "echo.js", "package.json", "missing.html",
+                     "../skills/example-server/SKILL.md", "skill_manifest.html"]:
+            self.request("GET", "/widgets/" + path, status=404)
+        self.request("POST", "/widgets/echo.html", status=405)
+
+    def test_stdio_widgets(self):
+        requests = [rpc("tools/list", {}), rpc("resources/read", {"uri": UI})]
+        run = subprocess.run([SERVER, "--stdio"], env=ENV, timeout=5, check=True,
+                             input="".join(json.dumps(r) + "\n" for r in requests),
+                             capture_output=True, text=True)
+        listing, resource = [json.loads(line)["result"] for line in run.stdout.splitlines()]
+        echo = next(tool for tool in listing["tools"] if tool["name"] == "echo")
+        self.assertEqual(echo["_meta"]["ui"]["resourceUri"], UI)
+        self.assertEqual(resource["contents"][0]["text"].encode(), HTML.read_bytes())
+
     def test_skill_integrity(self):
         resources = {r["uri"]: r for r in self.modern("resources/list")["resources"]}
         uri = SKILL + "SKILL.md"
@@ -147,6 +182,12 @@ class TransportTests(unittest.TestCase):
                 ctx = {"Mcp-Session-Id": headers["Mcp-Session-Id"], "MCP-Protocol-Version": version}
                 self.request(body={"jsonrpc": "2.0", "method": "notifications/initialized"},
                              headers=ctx, status=202)
+                listing = self.request(body=rpc("tools/list", {}, False), headers=ctx)[1]["result"]
+                echo = next(tool for tool in listing["tools"] if tool["name"] == "echo")
+                self.assertEqual(echo["_meta"]["ui"]["resourceUri"], UI)
+                read = rpc("resources/read", {"uri": UI}, False)
+                widget = self.request(body=read, headers=ctx)[1]["result"]["contents"][0]
+                self.assertEqual(widget["text"].encode(), HTML.read_bytes())
                 call = rpc("tools/call", {"name": "echo", "arguments": {"message": version}}, False)
                 result = self.request(body=call, headers=ctx)[1]["result"]
                 self.assertNotIn("resultType", result)

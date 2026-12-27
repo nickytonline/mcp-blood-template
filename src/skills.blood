@@ -25,13 +25,22 @@ priv struct BadSkill { message: str }
 @derive(Copy)
 priv struct UnknownSkill {}
 
-priv service Skills {
+priv shareable service Resources {
+    fn widget_uri(tool: str) -> Option<str>
     fn manifest(name: str) -> Manifest fails { UnknownSkill }
     fn read(uri: str) -> Option<mcp.Resource.Contents>
 }
 
 // The only file system access happens at startup. A client URI is always a lookup key.
-priv layer BundledSkills(bundle: Bundle): Skills {
+priv layer BundledResources(bundle: Bundle): Resources {
+    fn widget_uri(tool: str) -> Option<str> {
+        let uri = "ui://$tool"
+        for file in bundle.files {
+            if file.resource.uri == uri { return .Some(uri) }
+        }
+        .None
+    }
+
     fn manifest(name: str) -> Manifest fails { UnknownSkill } {
         for item in bundle.manifests {
             if item.frontmatter.name == name { return item.clone() }

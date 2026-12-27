@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Echo</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: light-dark(#231e23, #fff6f4);
+      --muted: light-dark(#70666b, #c5baba);
+      --line: light-dark(#e7e0de, #514548);
+      --surface: light-dark(#fff, #241f21);
+      --paper: light-dark(#fff6f2, #392526);
+      --signal: light-dark(#b02b36, #ff9c95);
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body { margin: 0; color: var(--ink); font: 14px/1.45 system-ui, sans-serif }
+    main { max-width: 760px; margin: auto; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); padding: clamp(14px, 4vw, 24px) }
+    header, #compose, footer, nav, section { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+    header { margin-bottom: 18px }
+    svg { width: 30px; color: var(--signal) }
+    h1 { font-size: 22px; letter-spacing: -.04em; margin: 0 auto 0 2px }
+    section { background: var(--paper); border-radius: 12px; padding: 18px; align-items: baseline }
+    small { font: 600 11px/1.5 ui-monospace, monospace; text-transform: uppercase; letter-spacing: .09em; color: var(--signal) }
+    output { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 34vh; overflow: auto; font: 500 clamp(18px, 4vw, 24px)/1.4 system-ui; letter-spacing: -.02em }
+    #compose { margin-top: 16px }
+    textarea, button { font: inherit; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 9px; padding: 9px 12px }
+    textarea { resize: vertical; flex: 1 1 150px; min-width: 0; height: 42px; min-height: 42px; font-size: 16px }
+    button { cursor: pointer; font-weight: 550; white-space: nowrap }
+    button:hover { background: var(--paper); border-color: var(--signal) }
+    button:disabled { opacity: .55; cursor: wait }
+    #run { background: #ae2534; color: white; border: none; min-height: 42px; padding-inline: 18px }
+    #run:hover { background: #921928 }
+    :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px }
+    footer { margin-top: 12px }
+    footer button, nav button { font-size: 13px; padding: 6px 9px }
+    #docs { margin-left: auto; border: 0; color: var(--muted) }
+    p { margin: 12px 0 0; color: var(--muted) }
+    #status:empty { display: none }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true">
+        <path d="M3 14v4m6-10v16m7-21v26m7-20v14m6-9v4"/>
+      </svg>
+      <h1>Echo</h1>
+      <nav hidden><button id="theme">Dark mode</button><button id="mode" hidden>Expand</button></nav>
+    </header>
+    <section>
+      <small id="label">Example call</small>
+      <output aria-labelledby="label" dir="auto">echo({ "message": "Hello, Blood!" })</output>
+    </section>
+    <p id="hint">Pass a message to the echo tool to get the same text back, including spaces and line breaks.</p>
+    <div id="compose" hidden>
+      <textarea rows="1" aria-label="Message" placeholder="Type a message" required></textarea>
+      <button id="run">Run echo</button>
+    </div>
+    <footer hidden>
+      <button id="send" hidden>Send to chat</button>
+      <button id="context" hidden>Add to context</button>
+      <button id="clear">Clear</button>
+      <button id="docs" hidden>App docs ↗</button>
+    </footer>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

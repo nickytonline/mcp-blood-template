@@ -7,3 +7,13 @@
 !scripts/install-blood.sh
 !skills
 !skills/**
+!widgets
+widgets/*
+!widgets/package.json
+!widgets/package-lock.json
+!widgets/build.mjs
+!widgets/tsconfig.json
+!widgets/src
+!widgets/src/**
+!widgets/static
+!widgets/static/**

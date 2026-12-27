@@ -5,11 +5,14 @@ priv struct Server {
     catalog: mcp.Catalog
 }
 
-priv fn register_server(config: Config, bundle: Bundle) -> Server fails { mcp.Error } {
+priv fn register_server(config: Config, mut bundle: Bundle) -> Server
+    needs { std.sys.Fs } fails { mcp.Error, std.sys.IoError, BadWidget } {
+    let tools = register_tools()?
+    load_widgets(mut bundle, tools, config.widgets_dir)?
     let resources: Vec<mcp.Resource> = []
     for file in bundle.files { resources.push(file.resource.clone()) }
     let source: mcp.Resource.Source = if resources.is_empty() { .Disabled } else { .Static(resources) }
-    let catalog = mcp.Catalog.new(tools: register_tools()?, resources: move source)?
+    let catalog = mcp.Catalog.new(tools: move tools, resources: move source)?
     let instructions = ""
     for item in bundle.manifests {
         instructions.push("Bundled skill: ${item.uri} (see resources/list for its manifest).\n")
@@ -27,14 +30,14 @@ priv fn new_session(server: Server) -> mcp.Session fails { mcp.Error } {
 }
 
 // Lists, discovery, negotiation and protocol errors are handled by Session itself.
-priv fn dispatch(mut session: mcp.Session, move event: mcp.Event) needs { Skills, Log } {
+priv fn dispatch(mut session: mcp.Session, move event: mcp.Event) needs { Resources, Log } {
     match move event {
         .CallTool(call) => {
             let result = call_tool(call)
             let _ = session.reply_tool(call.id, move result)
         }
         .ReadResource(request) => {
-            let _ = match Skills.read(request.uri) {
+            let _ = match Resources.read(request.uri) {
                 .Some(contents) => session.reply_resource_contents(request.id, [move contents]),
                 .None => session.reply_error(request.id, mcp.resource_not_found(request.uri)),
             }
@@ -44,9 +47,11 @@ priv fn dispatch(mut session: mcp.Session, move event: mcp.Event) needs { Skills
 }
 
 priv fn serve_stdio(mut session: mcp.Session)
-    needs { std.sys.Stdio, Skills, Log } fails { mcp.stdio.Error } {
+    needs { std.sys.Stdio, Resources, Log } fails { mcp.stdio.Error } {
     let runner = mcp.stdio.Runner.new()
-    while runner.next(mut session)? is .Some(event) {
-        dispatch(mut session, move event)
+    provide { AppOutput } {
+        while runner.next(mut session)? is .Some(event) {
+            dispatch(mut session, move event)
+        }
     }
 }

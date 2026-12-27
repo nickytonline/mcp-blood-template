@@ -8,3 +8,7 @@
 *.pdb
 .env
 .DS_Store
+/widgets/node_modules/
+/widgets/dist/
+/widgets/test-results/
+/widgets/playwright-report/

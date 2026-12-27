@@ -22,19 +22,19 @@ test "manifest covers original bytes, skips hidden files and snapshots content" 
         std.sys.Fs.write("/skills/demo/assets/read #1.txt", [65])?
         let bundle = load_bundle("/skills")?
         std.sys.Fs.write("/skills/demo/SKILL.md", [1])?
-        provide { BundledSkills(bundle) } {
-            let manifest = Skills.manifest("demo")?
+        provide { BundledResources(bundle) } {
+            let manifest = Resources.manifest("demo")?
             assert manifest.resources.len() == 3
             let info = manifest.resources[0]
             assert info.uri == "skill://demo/SKILL.md"
             assert info.digest == "sha256:${std.enc.hex_32(std.crypto.sha256(text))}"
             assert info.size == text.len()
-            assert Skills.read(info.uri) is .Some(.Text { text: body, .. }) && body == text
-            assert Skills.read("skill://demo/assets/bin") is .Some(.Blob { blob_base64, .. }) && blob_base64 == "/wA="
-            assert Skills.read("skill://demo/assets/read%20%231.txt").is_some()
-            assert Skills.read("skill://demo/.secret").is_none()
-            assert Skills.read("skill://demo/../private").is_none()
-            assert (try Skills.manifest("unknown")).is_err()
+            assert Resources.read(info.uri) is .Some(.Text { text: body, .. }) && body == text
+            assert Resources.read("skill://demo/assets/bin") is .Some(.Blob { blob_base64, .. }) && blob_base64 == "/wA="
+            assert Resources.read("skill://demo/assets/read%20%231.txt").is_some()
+            assert Resources.read("skill://demo/.secret").is_none()
+            assert Resources.read("skill://demo/../private").is_none()
+            assert (try Resources.manifest("unknown")).is_err()
         }
     }
 }

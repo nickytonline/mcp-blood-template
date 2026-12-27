@@ -1,3 +1,12 @@
+FROM node:24-bookworm-slim AS widgets
+WORKDIR /widgets
+COPY widgets/package.json widgets/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY widgets/build.mjs widgets/tsconfig.json ./
+COPY widgets/src ./src
+COPY widgets/static ./static
+RUN npm run build
+
 FROM ubuntu:24.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates clang curl git libc6-dev && rm -rf /var/lib/apt/lists/*
@@ -16,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 WORKDIR /app
 COPY --from=build /server ./server
 COPY skills ./skills
+COPY --from=widgets /widgets/dist ./widgets/dist
 ENV HOST=0.0.0.0 PORT=3000
 USER 10001:10001
 EXPOSE 3000

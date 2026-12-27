@@ -1,6 +1,6 @@
 # MCP Blood Template
 
-Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs and bundled Agent Skills.
+Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs, bundled Agent Skills and [MCP Apps](#mcp-apps).
 
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The HTTP server has no authentication or TLS and binds to loopback by default.
 
@@ -43,6 +43,26 @@ curl -fsS http://127.0.0.1:3000/mcp \
 
 Expect `{"status":"ok"}` and a tool result containing `"structuredContent":{"echo":"Hello, Blood!"}`. Replace the method with `server/discover`, `tools/list` or `resources/list` and keep only `_meta` in `params` to explore the catalog.
 
+## MCP Apps
+
+The [echo example](widgets/static/echo.html) adapts the [Pomerium MCP Apps template](https://github.com/pomerium/mcp-app-typescript-template). Blood serves one HTML document with optional inline CSS and JavaScript. A fresh checkout serves a static example without a frontend build. To enable the interactive widget, use Node 24+ for the build and restart Blood.
+
+```sh
+npm --prefix widgets ci --ignore-scripts
+npm --prefix widgets run build
+blood run
+```
+
+Call `echo` from an [MCP Apps host](https://modelcontextprotocol.io/extensions/apps/overview). The interactive view displays the result and can run the tool again, send the displayed text to chat, update context, open the docs and request fullscreen when the host allows it. Ordinary clients still get text and `structuredContent`.
+
+| Where | What it serves |
+| --- | --- |
+| `tools/list` | `echo._meta.ui.resourceUri` points to `ui://echo`. |
+| `resources/read` | `ui://echo` returns the HTML as `text/html;profile=mcp-app` on HTTP and stdio. |
+| [GET /widgets/echo.html](http://127.0.0.1:3000/widgets/echo.html) | The identical public HTML over HTTP. A standalone browser tab has no MCP host connection. |
+
+**Access is open by default.** The server listens on loopback and requires no login. If you add OAuth later, protect `/mcp` and keep `GET /widgets/…` anonymously readable. The iframe gets tool data from the host. The public HTML never includes a result or token. See [MCP Apps and public hosting](docs/MCP_APPS.md) for Inspector commands, the routing model and how to [add a widget](.agents/skills/add-widget/SKILL.md).
+
 ### Local stdio clients
 
 ```sh
@@ -50,7 +70,7 @@ blood build -o server
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' | ./server --stdio
 ```
 
-For a host that launches from a different directory, set both absolute paths in its MCP configuration.
+For a host that launches from a different directory, use absolute paths in its MCP configuration.
 
 ```json
 {
@@ -58,7 +78,10 @@ For a host that launches from a different directory, set both absolute paths in 
     "blood": {
       "command": "/absolute/path/to/mcp-blood-template/server",
       "args": ["--stdio"],
-      "env": { "SKILLS_DIR": "/absolute/path/to/mcp-blood-template/skills" }
+      "env": {
+        "SKILLS_DIR": "/absolute/path/to/mcp-blood-template/skills",
+        "WIDGETS_DIR": "/absolute/path/to/mcp-blood-template/widgets/dist"
+      }
     }
   }
 }
@@ -90,7 +113,8 @@ Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json
 
 ### Gaps in Blood 0.0.25
 
-- **Elicitation** is outside the [MCP core's supported surface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md). There is no `input_required` result or typed retry response. The template ships `skill_manifest` in place of `elicit_echo`. It uses `needs { Skills }` and a typed `UnknownSkill` failure.
+- **Elicitation** is outside the [MCP core's supported surface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md). There is no `input_required` result or typed retry response. The template ships `skill_manifest` in place of `elicit_echo`. It uses `needs { Resources }` and a typed `UnknownSkill` failure.
+- **MCP Apps metadata** needs a compatibility adapter until `mcp.Tool` accepts `_meta`. [The adapter](src/apps.blood) adds the binding to the catalog reply on both transports. External resource domains and device permissions are outside this example.
 - **Custom methods** cannot be registered in [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood). The server advertises ordinary resources and leaves `io.modelcontextprotocol/skills` unadvertised. `skills/list` and `skills/get` return method-not-found. An extension needs discovery capability registration, request events and a typed reply API.
 
 See [reproducers and feature requests](docs/UPSTREAM.md) before [filing an issue on anomalyco/blood](https://github.com/anomalyco/blood/issues/new).
@@ -104,6 +128,7 @@ See [reproducers and feature requests](docs/UPSTREAM.md) before [filing an issue
 | `SERVER_NAME` | `mcp-blood-template` | MCP implementation name. |
 | `SERVER_VERSION` | `0.1.0` | MCP implementation version. |
 | `LOG_LEVEL` | `info` | Minimum stderr severity, one of `debug`, `info`, `warn` or `error`. |
+| `WIDGETS_DIR` | `widgets/dist`, then `widgets/static` per tool | Set an explicit directory for standalone HTML, or an empty string to disable widgets. Files are public. Restart after changing them. |
 | `SKILLS_DIR` | `skills` | Trusted directory read at startup, relative to the process working directory unless absolute. |
 
 Startup validates the configuration. Tool logs include `toolName` and a process-local `requestId`. They omit arguments and results. The SDK exposes an opaque call handle, so log IDs are independent of JSON-RPC IDs.
@@ -118,7 +143,14 @@ blood build -o server
 python3 tests/e2e.py
 ```
 
-The Blood tests use in-memory host layers, the HTTP router and the stdio runner. The Python standard-library suite launches the native binary on loopback, checks both protocol eras, verifies the bundled bytes independently, feeds stdin and exercises graceful shutdown. CI runs both suites. Python is only needed for that test harness.
+The Blood tests use in-memory host layers, the HTTP router and the stdio runner. The Python standard-library suite launches the native binary on loopback, checks both protocol eras, verifies the bundled bytes independently, feeds stdin and exercises graceful shutdown. CI also tests the interactive iframe with Chromium and the official AppBridge. With the native server built, run
+
+```sh
+npm --prefix widgets ci --ignore-scripts
+npm --prefix widgets run check
+widgets/node_modules/.bin/playwright install --only-shell chromium
+npm --prefix widgets test
+```
 
 | File | Responsibility |
 | --- | --- |
@@ -126,7 +158,8 @@ The Blood tests use in-memory host layers, the HTTP router and the stdio runner.
 | [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config`, dispatch events and serve stdio. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
 | [src/tools.blood](src/tools.blood) | Declare schemas, decode typed arguments, execute tools and translate failures. |
-| [src/skills.blood](src/skills.blood) | Load YAML and files, build manifests and provide the `Skills` service. |
+| [src/skills.blood](src/skills.blood) | Load YAML and files, build manifests and provide the `Resources` service. |
+| [src/apps.blood](src/apps.blood) | Load registered tools’ HTML from disk and attach `ui://` links. |
 | [src/config.blood](src/config.blood) and [src/logger.blood](src/logger.blood) | Validate environment and CLI input and log JSON to stderr. |
 
 To adapt the template, change the package name and version in `package.blood` and the matching server defaults in `src/config.blood`. Keep `entry` aligned with the Blood namespace. Follow the [tool authoring guide](.agents/skills/create-mcp-tool/SKILL.md), replace the [example skill](skills/example-server/SKILL.md) and update its tests. The dependencies in `package.lock` resolve to the compiler's release tag.
@@ -139,6 +172,6 @@ curl -fsS http://127.0.0.1:3000/health
 docker compose down
 ```
 
-The multi-stage build includes the native binary and `skills/` in the runtime image. The process runs as an unprivileged user. Compose publishes only to host loopback. `PORT=3100 docker compose up --build --wait` changes the published port. Both health checks use `/health`.
+The multi-stage build includes the native binary, `skills/` and built interactive documents in the runtime image. Node only runs in a build stage. The process runs as an unprivileged user. Compose publishes only to host loopback. `PORT=3100 docker compose up --build --wait` changes the published port. Both health checks use `/health`.
 
-Licensed under [MIT](LICENSE).
+Licensed under [MIT](LICENSE). The adapted [test host](widgets/tests/host.ts) retains the [Apache-2.0 license](widgets/tests/LICENSE).

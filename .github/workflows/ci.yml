@@ -28,4 +28,12 @@ jobs:
       - run: blood test
       - run: blood build -o server
       - run: python3 tests/e2e.py
-      - run: git diff --exit-code -- package.lock
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm --prefix widgets ci --ignore-scripts
+      - run: npm --prefix widgets run check
+      - run: widgets/node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - run: npm --prefix widgets test
+      - run: git diff --exit-code -- package.lock widgets/package-lock.json

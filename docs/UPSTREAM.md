@@ -45,3 +45,11 @@ pub fn main() fails { InvalidConfig } {
 ## Linux linker warning
 
 The Docker build on Ubuntu 24.04 arm64 emitted `/usr/bin/ld: warning: -z pack-relative-relocs ignored` during `blood --frozen build -o /server`. The binary passed the container health check and a real MCP call. Investigate whether the linker flag should be gated on target support. This warning did not block the build.
+
+## Allow extension metadata in the MCP catalog
+
+Blood 0.0.25 [Tool and Resource.Contents](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/types.blood) have no extension metadata field. Try registering a tool with `_meta.ui.resourceUri` and reading a UI resource that declares `_meta.ui.csp`. The schema and annotations API cannot express these fields. Session answers `tools/list` from the encoded catalog before the application receives an event.
+
+Request an optional validated metadata object on tool declarations, resource declarations and resource contents. Preserve it through Catalog encoding and resource replies in both protocol eras. A round-trip test should keep a tool's annotations, its UI pointer and namespaced application metadata intact.
+
+Until then [apps.blood](../src/apps.blood) uses `std.json.Cursor` on outbound catalog replies to add only a missing `_meta` to a tool with an actual UI file. Both HTTP and the [stdio runner](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/stdio/runner.blood) use it. The stdio layer depends on one complete frame per protected write in this release. The helper skips tools with existing metadata. Switch to the native field and remove the adapter when upgrading. The example inlines its assets and requests no external origins or device permissions.

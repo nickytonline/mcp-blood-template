@@ -55,9 +55,11 @@ Add a matching arm to `execute` before the fallback.
 }
 ```
 
-For external work, define a service with a typed failure, request it in `needs` and provide its live layer in `src/main.blood`. Follow `Skills.manifest` in `src/skills.blood` for a lookup that can fail. Propagate new effects through `execute`, `call_tool`, `dispatch` and the transport layer signatures as needed. Supply a deterministic layer in tests.
+For external work, define a service with a typed failure, request it in `needs` and provide its live layer in `src/main.blood`. Follow `Resources.manifest` in `src/skills.blood` for a lookup that can fail. Propagate new effects through `execute`, `call_tool`, `dispatch` and the transport layer signatures as needed. Supply a deterministic layer in tests.
 
 Map expected failures to safe `mcp.Tool.Result.error` messages in `call_tool`. Successful negative outcomes belong in the output schema. Keep the shared logging path and omit raw arguments. Let `mcp.Session` report protocol failures. Avoid hand-built JSON-RPC and separate per-transport registrations.
+
+For an optional HTML view, follow [add-widget](../add-widget/SKILL.md). Keep text and structured output usable on their own.
 
 ## 4. Verify both transports
 

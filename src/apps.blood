@@ -1,0 +1,75 @@
+namespace template
+
+priv const APP_MIME: str = "text/html;profile=mcp-app"
+
+@derive(Show)
+priv struct BadWidget { message: str }
+
+// Resolve only registered tool names, never a path from a client. Prefer the
+// built document, falling back to the plain template on a Blood-only checkout.
+priv fn load_widgets(mut bundle: Bundle, tools: Vec<mcp.Tool>, dir: Option<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError, BadWidget } {
+    let root = dir ?? "widgets/dist"
+    if root.is_empty() { return }
+    for tool in tools {
+        let name = tool.name
+        if name.contains("/") || name.contains("\\") { continue }
+        let path = std.path.join(root, "$name.html")
+        if dir.is_none() && !std.sys.Fs.exists(path)? {
+            path = std.path.join("widgets/static", "$name.html")
+        }
+        if !std.sys.Fs.exists(path)? { continue }
+        if std.sys.Fs.stat(path)?.len > 1_048_576 {
+            fail BadWidget { message: "Widget exceeds 1 MiB: $path" }
+        }
+        let bytes = std.sys.Fs.read(path)?
+        let text = std.text.from_utf8(bytes) ?? fail BadWidget { message: "Invalid UTF-8 in $path" }
+        if text.trim().is_empty() { fail BadWidget { message: "Empty widget: $path" } }
+        let uri = "ui://$name"
+        let resource = mcp.Resource {
+            uri: uri.clone(), name: "$name.html", size: .Some(text.len()), mime_type: .Some(APP_MIME),
+        }
+        bundle.files.push(File {
+            resource, contents: .Text { uri, mime_type: .Some(APP_MIME), text },
+        })
+    }
+}
+
+// Blood 0.0.25 encodes tools/list inside Catalog and Tool has no _meta.
+// Insert the missing field only in tools with a loaded HTML resource. The
+// cursor keeps IDs, schema literals, other metadata and stdio newlines intact.
+priv fn app_metadata(frame: [u8]) -> Option<std.bytes.Bytes> needs { Resources } {
+    let result = std.json.Cursor.new(frame).field("result") ?? return .None
+    let tools = result.field("tools") ?? return .None
+    let out = std.bytes.Bytes.new()
+    let start: u64 = 0
+    while (tools.next_elem() ?? return .None) is .Some(tool) {
+        let name = tool.field("name") ?? return .None
+        let key = name.as_str() ?? return .None
+        if (tool.get_field("_meta") ?? return .None).is_some() { continue }
+        if Resources.widget_uri(key) is .Some(uri) {
+            let end = tools.offset() - 1
+            out.push_bytes(frame[start..end])
+            out.push_str(r#","_meta":{"ui":{"resourceUri":"#)
+            std.json.push_str(mut out, uri)
+            out.push_str("}}")
+            start = end
+        }
+    }
+    if start == 0 { return .None }
+    out.push_bytes(frame[start..])
+    .Some(out)
+}
+
+// Runner writes one complete newline-terminated frame per protected write.
+// Forward every other Stdio operation, including diagnostics, unchanged.
+priv layer AppOutput: std.sys.Stdio needs { std.sys.Stdio, Resources } {
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+        if app_metadata(bytes) is .Some(out) {
+            std.sys.Stdio.write_out_no_sigpipe(out.view_of())?
+        } else {
+            std.sys.Stdio.write_out_no_sigpipe(bytes)?
+        }
+    }
+    ..
+}

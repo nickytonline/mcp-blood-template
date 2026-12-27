@@ -19,7 +19,7 @@ priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64) -> Option<Leg
     .None
 }
 
-priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { Skills, Log } {
+priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { Resources, Log } {
     if session.feed(body) is .Some(event) {
         dispatch(mut session, move event)
     }
@@ -28,7 +28,11 @@ priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { 
     if frames.is_empty() { return http.Response.empty(202) }
     if frames.len() != 1 { return http.Response.status(500) }
     let frame = frames.pop() ?? return http.Response.status(500)
-    let text = frame.bytes.into_str_lossy()
+    let text = if app_metadata(frame.bytes.view_of()) is .Some(out) {
+        out.into_str_lossy()
+    } else {
+        frame.bytes.into_str_lossy()
+    }
     let code = (try {
         let error = std.json.Cursor.new(text).field("error")?
         error.field("code")?.as_i64()?
@@ -37,19 +41,37 @@ priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { 
     http.Response.text(status, move text).with_content_type("application/json")
 }
 
-priv layer HttpApp(server: Server): http.App needs { Skills, Log, std.sys.Clock, std.sys.Random } {
+priv layer HttpApp(server: Server): http.App needs { Resources, Log, std.sys.Clock, std.sys.Random } {
     let sessions: std.sync.Shared<std.sync.Mutex<Vec<Legacy>>> = std.sync.Shared.new_mutex<Vec<Legacy>>([])
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", 0)?
         b.add(.Post, "/mcp", 1)?
         b.add(.Delete, "/mcp", 2)?
+        b.add(.Get, "/widgets/{file}", 3)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         if req.route_id() == 0 {
             return http.Response.ok(r#"{"status":"ok"}"#).with_content_type("application/json")
+        }
+        // Public documents are independent of the MCP client's credentials.
+        // Look up only ui:// resources in the startup snapshot, never disk paths.
+        if req.route_id() == 3 {
+            let file = req.param(0) ?? return http.Response.status(404)
+            let tool = std.text.strip_suffix(file, ".html") ?? return http.Response.status(404)
+            let uri = Resources.widget_uri(tool) ?? return http.Response.status(404)
+            if Resources.read(uri) is .Some(.Text { text, .. }) {
+                return http.Response.ok(move text)
+                    .with_content_type("text/html; charset=utf-8")
+                    .with_header("Access-Control-Allow-Origin", "*")
+                    .with_header("Cross-Origin-Resource-Policy", "cross-origin")
+                    .with_header("Cache-Control", "public, max-age=300")
+                    .with_header("X-Content-Type-Options", "nosniff")
+                    .with_header("Referrer-Policy", "no-referrer")
+            }
+            return http.Response.status(404)
         }
         // Native clients send no Origin. No browser origins are trusted by default.
         if req.header("Origin").is_some() { return http.Response.status(403) }

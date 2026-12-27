@@ -59,7 +59,7 @@ priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
 }
 
 priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
-    needs { Skills } fails { std.json.Bad, mcp.Error, UnknownSkill } {
+    needs { Resources } fails { std.json.Bad, mcp.Error, UnknownSkill } {
     match call.name {
         "echo" => {
             let args = call.decode<EchoArgs>()?
@@ -67,14 +67,14 @@ priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
         }
         "skill_manifest" => {
             let args = call.decode<ManifestArgs>()?
-            let manifest = Skills.manifest(args.name)?
+            let manifest = Resources.manifest(args.name)?
             mcp.Tool.Result.structured(manifest)?
         }
         _ => mcp.Tool.Result.error("Tool handler unavailable"),
     }
 }
 
-priv fn call_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Skills, Log } {
+priv fn call_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Resources, Log } {
     let result = execute(call) catch {
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema."),
         UnknownSkill {} => mcp.Tool.Result.error("Unknown skill. Check resources/list for bundled skills."),

@@ -18,9 +18,13 @@ blood lint
 blood test
 blood build -o server
 python3 tests/e2e.py
+npm --prefix widgets ci --ignore-scripts
+npm --prefix widgets run check
+widgets/node_modules/.bin/playwright install --only-shell chromium
+npm --prefix widgets test
 ```
 
-Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health` and read the packaged skill, then run `docker compose down`.
+Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health`, read the packaged skill and compare `/widgets/echo.html` to `widgets/dist/echo.html`, then run `docker compose down`.
 
 ## Design
 
@@ -30,6 +34,7 @@ Use `blood test -k "fragment"` while iterating. Add a failing reproduction first
 - `src/http.blood` owns `http.App`, HTTP statuses and graceful shutdown. Only 2025 initialization creates a stored session. Never attach business state to a 2026 request. Use explicit handles if a workflow needs continuity.
 - `src/tools.blood` owns tool definitions and handlers. Follow [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md). Return `mcp.Tool.Result.structured` on success and `mcp.Tool.Result.error` on genuine execution failures.
 - `src/skills.blood` owns the startup snapshot, manifest generation and URI lookup. Document changes in [the skill guide](docs/AGENT_SKILLS.md). Keep `.agents/skills/` separate from published `skills/`.
+- `src/apps.blood` loads optional HTML for registered tools. Follow [add-widget](.agents/skills/add-widget/SKILL.md). Keep the public route independent of authentication and tool data. No secrets in HTML or bundled scripts. Use the SDK bridge for host actions. See [MCP Apps](docs/MCP_APPS.md).
 - Keep stdout exclusive to the stdio runner. Use `Log.write` with safe, bounded fields. Do not log tool inputs, resource bodies, session identifiers or secrets.
 
 ## Editing and review

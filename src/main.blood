@@ -5,10 +5,10 @@ priv fn serve(config: Config)
         Log, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock,
         std.sys.Net, std.sys.Signals, std.sys.Poll
     }
-    fails { BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
+    fails { BadWidget, BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
     let bundle = load_bundle(config.skills_dir)?
-    let server = register_server(config, bundle)?
-    provide { BundledSkills(bundle) } {
+    let server = register_server(config, mut bundle)?
+    provide { BundledResources(bundle) } {
         if config.stdio {
             let session = new_session(server)?
             serve_stdio(mut session)?
@@ -32,6 +32,7 @@ pub fn main() -> u8 {
                 serve(config)?
                 return 0
             } catch {
+                BadWidget { message } => Log.write("error", message, .None),
                 BadSkill { message } => Log.write("error", message, .None),
                 std.sys.IoError { kind, path } => Log.write("error", "I/O failure $kind ($path)", .None),
                 mcp.Error { message, .. } => Log.write("error", message, .None),
