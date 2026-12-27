@@ -1,0 +1,59 @@
+namespace template
+
+test "frontmatter validates YAML, names, fences and descriptions" {
+    let valid = "---\r\nname: demo\r\ndescription: 'Test: demo'\r\n---  \r\n# Demo"
+    assert frontmatter("demo", valid)?.description == "Test: demo"
+    assert (try frontmatter("another", valid)).is_err()
+    assert (try frontmatter("demo", "# No header")).is_err()
+    assert (try frontmatter("demo", "---\nname: demo\ndescription: oops")).is_err()
+    assert (try frontmatter("demo", "---\nname: demo\ndescription: ''\n---")).is_err()
+    for bad in ["", "-demo", "demo-", "demo--test", "Demo", "demo/other"] {
+        assert !valid_name(bad)
+    }
+}
+
+test "manifest covers original bytes, skips hidden files and snapshots content" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/skills/demo/assets")?
+        let text = "---\nname: demo\ndescription: Try the demo\n---\nHello 🩸\n"
+        std.sys.Fs.write("/skills/demo/SKILL.md", std.bytes.of_str(text))?
+        std.sys.Fs.write("/skills/demo/.secret", [1])?
+        std.sys.Fs.write("/skills/demo/assets/bin", [255, 0])?
+        std.sys.Fs.write("/skills/demo/assets/read #1.txt", [65])?
+        let bundle = load_bundle("/skills")?
+        std.sys.Fs.write("/skills/demo/SKILL.md", [1])?
+        provide { BundledSkills(bundle) } {
+            let manifest = Skills.manifest("demo")?
+            assert manifest.resources.len() == 3
+            let info = manifest.resources[0]
+            assert info.uri == "skill://demo/SKILL.md"
+            assert info.digest == "sha256:${std.enc.hex_32(std.crypto.sha256(text))}"
+            assert info.size == text.len()
+            assert Skills.read(info.uri) is .Some(.Text { text: body, .. }) && body == text
+            assert Skills.read("skill://demo/assets/bin") is .Some(.Blob { blob_base64, .. }) && blob_base64 == "/wA="
+            assert Skills.read("skill://demo/assets/read%20%231.txt").is_some()
+            assert Skills.read("skill://demo/.secret").is_none()
+            assert Skills.read("skill://demo/../private").is_none()
+            assert (try Skills.manifest("unknown")).is_err()
+        }
+    }
+}
+
+test "empty skill roots are valid, missing documents and malformed UTF-8 fail" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/skills")?
+        assert load_bundle("/skills")?.files.is_empty()
+        std.sys.Fs.make_dir_all("/skills/demo")?
+        let missing = try {
+            let _ = load_bundle("/skills")?
+            false
+        } catch { BadSkill { message } => message.contains("Missing"), _ => ? }
+        assert missing
+        std.sys.Fs.write("/skills/demo/SKILL.md", [255])?
+        let failed = try {
+            let _ = load_bundle("/skills")?
+            false
+        } catch { BadSkill { .. } => true, _ => ? }
+        assert failed
+    }
+}

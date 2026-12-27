@@ -1,0 +1,144 @@
+# MCP Blood Template
+
+Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs and bundled Agent Skills.
+
+> Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The HTTP server has no authentication or TLS and binds to loopback by default.
+
+## Run locally
+
+Use **Use this template** on GitHub or clone the repository. From the project root, with Git, Clang 16+ and Blood 0.0.25 on PATH, run
+
+```sh
+blood pkg fetch
+blood run
+```
+
+To install this exact version on Apple Silicon macOS, Linux x86-64-v3 or Arm64, use the [official installation guide](https://github.com/anomalyco/blood/blob/v0.0.25/skills/blood/SKILL.md#install) or run the same checksum-verified installer as CI. Choose a new directory for the installation.
+
+```sh
+scripts/install-blood.sh "$HOME/blood-0.0.25"
+export PATH="$HOME/blood-0.0.25:$PATH"
+blood --version
+```
+
+In another terminal, try liveness and a stateless tool call.
+
+```sh
+curl -fsS http://127.0.0.1:3000/health
+curl -fsS http://127.0.0.1:3000/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -d '{
+    "jsonrpc":"2.0","id":1,"method":"tools/call",
+    "params":{
+      "name":"echo","arguments":{"message":"Hello, Blood!"},
+      "_meta":{
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}
+      }
+    }
+  }'
+```
+
+Expect `{"status":"ok"}` and a tool result containing `"structuredContent":{"echo":"Hello, Blood!"}`. Replace the method with `server/discover`, `tools/list` or `resources/list` and keep only `_meta` in `params` to explore the catalog.
+
+### Local stdio clients
+
+```sh
+blood build -o server
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' | ./server --stdio
+```
+
+For a host that launches from a different directory, set both absolute paths in its MCP configuration.
+
+```json
+{
+  "mcpServers": {
+    "blood": {
+      "command": "/absolute/path/to/mcp-blood-template/server",
+      "args": ["--stdio"],
+      "env": { "SKILLS_DIR": "/absolute/path/to/mcp-blood-template/skills" }
+    }
+  }
+}
+```
+
+The [stdio runner](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/stdio/runner.blood) handles line framing, EOF and broken pipes. Only JSON-RPC goes to stdout. For development, `blood run -- --stdio` also works.
+
+## Protocol and transport
+
+| Revision | How to connect |
+| --- | --- |
+| `2026-07-28` | Send `params._meta` with the protocol version and client capabilities on each request. Use `server/discover`. HTTP creates a fresh session without a handshake or session ID. |
+| `2025-11-25` and `2025-06-18` | Send `initialize` with `protocolVersion`, `clientInfo` and `capabilities`, then `notifications/initialized`. On HTTP, return the received `Mcp-Session-Id` and negotiated `MCP-Protocol-Version` on subsequent requests. On stdio, keep the process open. |
+
+`POST /mcp` accepts `application/json`. Requests receive a JSON response and accepted notifications receive an empty `202`. `GET /mcp` returns `405` because this template has no SSE stream. Use `GET /health` for liveness. Requests with a browser `Origin` are rejected on `/mcp`. Use a native client or a trusted proxy with its own origin policy.
+
+The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inactivity. `DELETE /mcp` with the session ID releases one early. Reinitialize after `404` or a restart. Keep requests for a legacy session on the same process. HTTP drains on SIGINT or SIGTERM.
+
+## Tools and skills
+
+| Tool | Arguments | Successful structured value |
+| --- | --- | --- |
+| `echo` | `{"message":"hello"}` | `{"echo":"hello"}` |
+| `skill_manifest` | `{"name":"example-server"}` | The entry URI, frontmatter and a `resources` array of URI, byte size and SHA-256 digest |
+
+Both tools publish object input/output schemas and the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
+
+Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
+
+### Gaps in Blood 0.0.25
+
+- **Elicitation** is outside the [MCP core's supported surface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md). There is no `input_required` result or typed retry response. The template ships `skill_manifest` in place of `elicit_echo`. It uses `needs { Skills }` and a typed `UnknownSkill` failure.
+- **Custom methods** cannot be registered in [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood). The server advertises ordinary resources and leaves `io.modelcontextprotocol/skills` unadvertised. `skills/list` and `skills/get` return method-not-found. An extension needs discovery capability registration, request events and a typed reply API.
+
+See [reproducers and feature requests](docs/UPSTREAM.md) before [filing an issue on anomalyco/blood](https://github.com/anomalyco/blood/issues/new).
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | Use `0.0.0.0` to listen on all IPv4 interfaces. |
+| `PORT` | `3000` | TCP port from 1 through 65535. |
+| `SERVER_NAME` | `mcp-blood-template` | MCP implementation name. |
+| `SERVER_VERSION` | `0.1.0` | MCP implementation version. |
+| `LOG_LEVEL` | `info` | Minimum stderr severity, one of `debug`, `info`, `warn` or `error`. |
+| `SKILLS_DIR` | `skills` | Trusted directory read at startup, relative to the process working directory unless absolute. |
+
+Startup validates the configuration. Tool logs include `toolName` and a process-local `requestId`. They omit arguments and results. The SDK exposes an opaque call handle, so log IDs are independent of JSON-RPC IDs.
+
+## Develop and test
+
+```sh
+blood check
+blood lint
+blood test
+blood build -o server
+python3 tests/e2e.py
+```
+
+The Blood tests use in-memory host layers, the HTTP router and the stdio runner. The Python standard-library suite launches the native binary on loopback, checks both protocol eras, verifies the bundled bytes independently, feeds stdin and exercises graceful shutdown. CI runs both suites. Python is only needed for that test harness.
+
+| File | Responsibility |
+| --- | --- |
+| [src/main.blood](src/main.blood) | Provide host effects, load configuration and select a transport. |
+| [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config`, dispatch events and serve stdio. |
+| [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
+| [src/tools.blood](src/tools.blood) | Declare schemas, decode typed arguments, execute tools and translate failures. |
+| [src/skills.blood](src/skills.blood) | Load YAML and files, build manifests and provide the `Skills` service. |
+| [src/config.blood](src/config.blood) and [src/logger.blood](src/logger.blood) | Validate environment and CLI input and log JSON to stderr. |
+
+To adapt the template, change the package name and version in `package.blood` and the matching server defaults in `src/config.blood`. Keep `entry` aligned with the Blood namespace. Follow the [tool authoring guide](.agents/skills/create-mcp-tool/SKILL.md), replace the [example skill](skills/example-server/SKILL.md) and update its tests. The dependencies in `package.lock` resolve to the compiler's release tag.
+
+## Docker
+
+```sh
+docker compose up --build --wait
+curl -fsS http://127.0.0.1:3000/health
+docker compose down
+```
+
+The multi-stage build includes the native binary and `skills/` in the runtime image. The process runs as an unprivileged user. Compose publishes only to host loopback. `PORT=3100 docker compose up --build --wait` changes the published port. Both health checks use `/health`.
+
+Licensed under [MIT](LICENSE).

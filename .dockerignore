@@ -1,0 +1,9 @@
+*
+!package.blood
+!package.lock
+!src
+!src/**
+!scripts
+!scripts/install-blood.sh
+!skills
+!skills/**

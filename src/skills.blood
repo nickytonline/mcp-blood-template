@@ -1,0 +1,167 @@
+namespace template
+
+@derive(std.Json)
+priv struct Frontmatter { name: str, description: str }
+
+@derive(std.Json)
+priv struct FileInfo { uri: str, digest: str, size: u64 }
+
+@derive(std.Json)
+priv struct Manifest { uri: str, frontmatter: Frontmatter, resources: Vec<FileInfo> }
+
+priv struct File {
+    resource: mcp.Resource
+    contents: mcp.Resource.Contents
+}
+
+priv struct Bundle {
+    files: Vec<File> = []
+    manifests: Vec<Manifest> = []
+}
+
+@derive(Show)
+priv struct BadSkill { message: str }
+
+@derive(Copy)
+priv struct UnknownSkill {}
+
+priv service Skills {
+    fn manifest(name: str) -> Manifest fails { UnknownSkill }
+    fn read(uri: str) -> Option<mcp.Resource.Contents>
+}
+
+// The only file system access happens at startup. A client URI is always a lookup key.
+priv layer BundledSkills(bundle: Bundle): Skills {
+    fn manifest(name: str) -> Manifest fails { UnknownSkill } {
+        for item in bundle.manifests {
+            if item.frontmatter.name == name { return item.clone() }
+        }
+        fail UnknownSkill {}
+    }
+
+    fn read(uri: str) -> Option<mcp.Resource.Contents> {
+        for file in bundle.files {
+            if file.resource.uri == uri { return .Some(file.contents.clone()) }
+        }
+        .None
+    }
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with("-") ||
+       name.ends_with("-") || name.contains("--") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn frontmatter(name: str, text: str) -> Frontmatter fails { BadSkill } {
+    let bad = BadSkill { message: "Invalid YAML frontmatter in $name/SKILL.md" }
+    let lines = text.lines()
+    if lines.is_empty() || lines[0].trim_end() != "---" { fail bad }
+    let header = ""
+    for i in 1..lines.len() {
+        if lines[i].trim_end() == "---" {
+            let doc = yaml.parse_with(header, yaml.Options {
+                allow_duplicate_keys: false, ..yaml.Options.default()
+            }) ?? fail bad
+            let root = doc.root_id() ?? fail bad
+            let key = doc.get(root, "name") ?? fail bad
+            let desc = doc.get(root, "description") ?? fail bad
+            let description = doc.as_str(desc) ?? fail bad
+            if doc.as_str(key) != .Some(name.clone()) || !valid_name(name) ||
+               description.trim().is_empty() || std.text.char_count(description) > 1024 { fail bad }
+            return Frontmatter { name: name.clone(), description }
+        }
+        header.push(lines[i])
+        header.push("\n")
+    }
+    fail bad
+}
+
+priv fn mime_type(path: str) -> str {
+    if path.ends_with(".md") { return "text/markdown" }
+    if path.ends_with(".json") { return "application/json" }
+    if path.ends_with(".txt") { return "text/plain" }
+    "application/octet-stream"
+}
+
+priv fn collect(dir: str, prefix: str, mut paths: Vec<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError, BadSkill } {
+    for entry in std.sys.Fs.list(std.path.join(dir, prefix))? {
+        if entry.name.starts_with(".") { continue }
+        let path = "$prefix${entry.name}"
+        if entry.kind is .Dir {
+            collect(dir, "$path/", mut paths)?
+        } else if entry.kind is .File {
+            if paths.len() >= 512 || path == "manifest.json" {
+                fail BadSkill { message: "Too many files or reserved manifest.json in $dir" }
+            }
+            paths.push(move path)
+        }
+    }
+}
+
+priv fn load_skill(mut bundle: Bundle, dir: str, name: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, BadSkill } {
+    let paths: Vec<str> = []
+    collect(dir, "", mut paths)?
+    paths.sort()
+    let resources: Vec<FileInfo> = []
+    let metadata: Option<Frontmatter> = .None
+    let total: u64 = 0
+    for path in paths {
+        let disk = std.path.join(dir, path)
+        if std.sys.Fs.stat(disk)?.len > 16_777_216 - total {
+            fail BadSkill { message: "$name exceeds 16 MiB" }
+        }
+        let bytes = std.sys.Fs.read(disk)?
+        let size = bytes.len()
+        total += size
+        if total > 16_777_216 { fail BadSkill { message: "$name exceeds 16 MiB" } }
+        let digest = "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}"
+        let uri = "skill://$name/"
+        std.enc.push_percent(mut uri, path, .Path)
+        resources.push(FileInfo { uri: uri.clone(), digest, size })
+        let mime = mime_type(path)
+        let contents: mcp.Resource.Contents = if mime == "application/octet-stream" {
+            .Blob {
+                uri: uri.clone(), mime_type: .Some(mime.clone()),
+                blob_base64: std.enc.base64_str(bytes, .Standard),
+            }
+        } else {
+            let text = std.text.from_utf8(bytes) ?? fail BadSkill { message: "Invalid UTF-8 in $disk" }
+            if path == "SKILL.md" { metadata = .Some(frontmatter(name, text)?) }
+            .Text { uri: uri.clone(), mime_type: .Some(mime.clone()), text }
+        }
+        let resource = mcp.Resource {
+            uri, name: "$name/$path", size: .Some(size), mime_type: .Some(mime),
+        }
+        bundle.files.push(File { resource, contents })
+    }
+    let info = metadata ?? fail BadSkill { message: "Missing $name/SKILL.md" }
+    let manifest = Manifest { uri: "skill://$name/SKILL.md", frontmatter: info, resources }
+    let uri = "skill://$name/manifest.json"
+    let text = std.json.encode(manifest)
+    let resource = mcp.Resource {
+        uri: uri.clone(), name: "$name/manifest.json", size: .Some(text.len()),
+        mime_type: .Some("application/json"), description: .Some("File sizes and SHA-256 digests"),
+    }
+    bundle.files.push(File {
+        resource, contents: .Text { uri, mime_type: .Some("application/json"), text },
+    })
+    bundle.manifests.push(move manifest)
+}
+
+priv fn load_bundle(root: str) -> Bundle needs { std.sys.Fs } fails { std.sys.IoError, BadSkill } {
+    let bundle = Bundle {}
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(root)? {
+        if entry.kind is .Dir && !entry.name.starts_with(".") { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    for name in names { load_skill(mut bundle, std.path.join(root, name), name)? }
+    bundle
+}

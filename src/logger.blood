@@ -1,0 +1,48 @@
+namespace template
+
+priv fn severity(level: str) -> u8 {
+    match level {
+        "debug" => 1,
+        "info" => 2,
+        "warn" => 3,
+        "error" => 4,
+        _ => 0,
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LogEntry {
+    service_name: str
+    version: str
+    level: str
+    message: str
+    @std.Json(omit_empty: true)
+    tool_name: Option<str>
+    @std.Json(omit_empty: true)
+    request_id: Option<u64>
+}
+
+priv service Log {
+    fn write(level: str, message: str, tool: Option<str>)
+}
+
+priv layer StderrLog(config: Config): Log needs { std.sys.Stdio } {
+    // CallId is opaque and local to a Session. Give each execution a process-local ID.
+    let sequence: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+
+    fn write(level: str, message: str, tool: Option<str>) {
+        if severity(level) < severity(config.level) { return }
+        let entry = LogEntry {
+            service_name: config.name.clone(),
+            version: config.version.clone(),
+            level: level.clone(),
+            message: message.clone(),
+            tool_name: tool.clone(),
+            request_id: if tool.is_some() {
+                .Some(sequence.fetch_add(1, std.sync.Ordering.Relaxed))
+            } else { .None },
+        }
+        std.sys.Stdio.eprintln(std.json.encode(entry))
+    }
+}

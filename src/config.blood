@@ -1,0 +1,44 @@
+namespace template
+
+priv struct Config {
+    name: str = "mcp-blood-template"
+    version: str = "0.1.0"
+    host: str = "127.0.0.1"
+    port: u16 = 3000
+    level: str = "info"
+    skills_dir: str = "skills"
+    stdio: bool = false
+}
+
+@derive(Show)
+priv struct InvalidConfig { message: str }
+
+priv fn load_config() -> Config needs { std.sys.Env } fails { InvalidConfig } {
+    let args = std.os.args()
+    if args.len() > 1 || (args.len() == 1 && args[0] != "--stdio") {
+        fail InvalidConfig { message: "Usage: server [--stdio]" }
+    }
+    let defaults = Config {}
+    let port = std.num.parse_u64(std.sys.Env.var("PORT") ?? "3000") ?? 0
+    if port == 0 || port > 65535 {
+        fail InvalidConfig { message: "PORT must be in 1..65535" }
+    }
+    let host = std.sys.Env.var("HOST") ?? defaults.host
+    if host != "127.0.0.1" && host != "0.0.0.0" {
+        fail InvalidConfig { message: "HOST must be 127.0.0.1 or 0.0.0.0" }
+    }
+    let level = std.sys.Env.var("LOG_LEVEL") ?? defaults.level
+    if severity(level) == 0 {
+        fail InvalidConfig { message: "LOG_LEVEL must be debug, info, warn or error" }
+    }
+    let name = std.sys.Env.var("SERVER_NAME") ?? defaults.name
+    let version = std.sys.Env.var("SERVER_VERSION") ?? defaults.version
+    if name.trim().is_empty() || version.trim().is_empty() {
+        fail InvalidConfig { message: "SERVER_NAME and SERVER_VERSION must be nonempty" }
+    }
+    Config {
+        name, version, host, port: port.to_u16(), level,
+        skills_dir: std.sys.Env.var("SKILLS_DIR") ?? defaults.skills_dir,
+        stdio: !args.is_empty(),
+    }
+}

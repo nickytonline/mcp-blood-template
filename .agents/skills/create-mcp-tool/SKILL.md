@@ -1,0 +1,66 @@
+---
+name: create-mcp-tool
+description: Add or change a typed MCP tool in this Blood template, including catalog registration, needs and fails effects, result encoding, logging and transport tests.
+---
+
+# Add a Blood MCP tool
+
+Use this workflow for tools in `src/tools.blood`. Read `src/server.blood` and [Blood's MCP package](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md) before changing dispatch.
+
+## 1. Define the contract
+
+Write a test for the wire result first. Define input and output objects in the `template` namespace. Reject unknown fields when the schema sets `additionalProperties` to false.
+
+```blood
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CountArgs { text: str }
+
+@derive(std.Json)
+priv struct CountOutput { bytes: u64 }
+```
+
+## 2. Register once
+
+In `register_tools`, build both schemas before the returned vector.
+
+```blood
+let input = mcp.Schema.parse(
+    r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}"#,
+)?
+let output = mcp.Schema.parse(
+    r#"{"type":"object","properties":{"bytes":{"type":"integer","minimum":0}},"required":["bytes"]}"#,
+)?
+```
+
+Append the tool to the vector. Use the shared annotations only when the tool is read-only, idempotent and closed-world.
+
+```blood
+mcp.Tool.new("count_bytes", "Count UTF-8 bytes.", move input)
+    .with_title("Count bytes")
+    .with_output_schema(move output)
+    .with_annotations(read_only()),
+```
+
+`mcp.Schema.parse` checks JSON and the top-level object type. Enforce constraints in the handler, including bounds or formats that a derived decoder cannot check.
+
+## 3. Execute and recover
+
+Add a matching arm to `execute` before the fallback.
+
+```blood
+"count_bytes" => {
+    let args = call.decode<CountArgs>()?
+    mcp.Tool.Result.structured(CountOutput { bytes: args.text.len() })?
+}
+```
+
+For external work, define a service with a typed failure, request it in `needs` and provide its live layer in `src/main.blood`. Follow `Skills.manifest` in `src/skills.blood` for a lookup that can fail. Propagate new effects through `execute`, `call_tool`, `dispatch` and the transport layer signatures as needed. Supply a deterministic layer in tests.
+
+Map expected failures to safe `mcp.Tool.Result.error` messages in `call_tool`. Successful negative outcomes belong in the output schema. Keep the shared logging path and omit raw arguments. Let `mcp.Session` report protocol failures. Avoid hand-built JSON-RPC and separate per-transport registrations.
+
+## 4. Verify both transports
+
+- Use `register_server` in `src/server_tests.blood`. Cover discovery, annotations, structured output, the JSON text fallback, invalid input, typed failures and a successful call after failure.
+- Extend `tests/e2e.py`, including its expected tool names. Exercise `tools/call` over HTTP and stdio. For `count_bytes`, use a multibyte input such as `é` and assert `bytes == 2`.
+- Update `README.md` and the published skill under `skills/`. Run the checks in `AGENTS.md`.

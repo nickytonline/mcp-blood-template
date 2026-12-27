@@ -1,0 +1,39 @@
+# Repository guidelines
+
+This is a Blood 0.0.25 MCP server. Start with `blood guide`, `blood guide effects` and the [official skill](https://github.com/anomalyco/blood/blob/v0.0.25/skills/blood/SKILL.md). APIs change quickly. Check signatures with `blood show` against the pinned release.
+
+## Commands
+
+```sh
+blood pkg fetch
+blood run
+blood run -- --stdio
+```
+
+Before submitting, run these from the repository root.
+
+```sh
+blood check
+blood lint
+blood test
+blood build -o server
+python3 tests/e2e.py
+```
+
+Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health` and read the packaged skill, then run `docker compose down`.
+
+## Design
+
+- `src/main.blood` provides `std.sys.Host` at the root. Keep dependencies explicit with `needs` and expected errors in `fails`. Tests should provide memory, fixed or capture layers whenever possible.
+- `src/config.blood` validates environment and flags. Change identity defaults here and in `package.blood` together. Update the README for every variable.
+- `src/server.blood` owns `register_server`, `new_session` and `dispatch`. Every transport and test uses this registration path. Let `mcp.Session` handle negotiation, framing at the JSON-RPC layer, validation and response envelopes.
+- `src/http.blood` owns `http.App`, HTTP statuses and graceful shutdown. Only 2025 initialization creates a stored session. Never attach business state to a 2026 request. Use explicit handles if a workflow needs continuity.
+- `src/tools.blood` owns tool definitions and handlers. Follow [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md). Return `mcp.Tool.Result.structured` on success and `mcp.Tool.Result.error` on genuine execution failures.
+- `src/skills.blood` owns the startup snapshot, manifest generation and URI lookup. Document changes in [the skill guide](docs/AGENT_SKILLS.md). Keep `.agents/skills/` separate from published `skills/`.
+- Keep stdout exclusive to the stdio runner. Use `Log.write` with safe, bounded fields. Do not log tool inputs, resource bodies, session identifiers or secrets.
+
+## Editing and review
+
+Use explicit `priv` or `pub`, snake_case functions, PascalCase types and four-space indentation. Keep tests beside the source in `*_tests.blood`. Prefer recoverable accessors to unchecked indexing of external data. Derive `std.Json` for wire types. Match schemas, typed decoding and actual encoded output in tests.
+
+Keep the compiler pin, installer digests and lockfile synchronized. When upgrading, review [known gaps](docs/UPSTREAM.md), run `blood pkg update`, inspect capability grants and test both transports. Use conventional commit subjects and describe protocol changes, environment variables and verification in pull requests.

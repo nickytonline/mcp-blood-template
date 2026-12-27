@@ -1,0 +1,44 @@
+namespace template
+
+priv fn serve(config: Config)
+    needs {
+        Log, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock,
+        std.sys.Net, std.sys.Signals, std.sys.Poll
+    }
+    fails { BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
+    let bundle = load_bundle(config.skills_dir)?
+    let server = register_server(config, bundle)?
+    provide { BundledSkills(bundle) } {
+        if config.stdio {
+            let session = new_session(server)?
+            serve_stdio(mut session)?
+        } else {
+            provide { HttpApp(server) } { serve_http(config)? }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let config = load_config() catch {
+            InvalidConfig { message } => {
+                let defaults = Config {}
+                provide { StderrLog(defaults) } { Log.write("error", message, .None) }
+                return 1
+            }
+        }
+        provide { StderrLog(config) } {
+            try {
+                serve(config)?
+                return 0
+            } catch {
+                BadSkill { message } => Log.write("error", message, .None),
+                std.sys.IoError { kind, path } => Log.write("error", "I/O failure $kind ($path)", .None),
+                mcp.Error { message, .. } => Log.write("error", message, .None),
+                mcp.stdio.Error { message, .. } => Log.write("error", message, .None),
+                conflict => Log.write("error", "HTTP route conflict: $conflict", .None),
+            }
+        }
+    }
+    1
+}

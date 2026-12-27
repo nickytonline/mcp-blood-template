@@ -1,0 +1,52 @@
+namespace template
+
+priv struct Server {
+    config: mcp.Session.Config
+    catalog: mcp.Catalog
+}
+
+priv fn register_server(config: Config, bundle: Bundle) -> Server fails { mcp.Error } {
+    let resources: Vec<mcp.Resource> = []
+    for file in bundle.files { resources.push(file.resource.clone()) }
+    let source: mcp.Resource.Source = if resources.is_empty() { .Disabled } else { .Static(resources) }
+    let catalog = mcp.Catalog.new(tools: register_tools()?, resources: move source)?
+    let instructions = ""
+    for item in bundle.manifests {
+        instructions.push("Bundled skill: ${item.uri} (see resources/list for its manifest).\n")
+    }
+    let session_config = mcp.Session.Config {
+        instructions: if instructions.is_empty() { .None } else { .Some(instructions) },
+        cache: mcp.CachePolicy { ttl: .Some(std.time.millis(300_000)), scope: .Public },
+        ..mcp.Session.Config.new(config.name.clone(), config.version.clone())
+    }
+    Server { config: session_config, catalog }
+}
+
+priv fn new_session(server: Server) -> mcp.Session fails { mcp.Error } {
+    mcp.Session.new(server.config.clone(), server.catalog.clone())?
+}
+
+// Lists, discovery, negotiation and protocol errors are handled by Session itself.
+priv fn dispatch(mut session: mcp.Session, move event: mcp.Event) needs { Skills, Log } {
+    match move event {
+        .CallTool(call) => {
+            let result = call_tool(call)
+            let _ = session.reply_tool(call.id, move result)
+        }
+        .ReadResource(request) => {
+            let _ = match Skills.read(request.uri) {
+                .Some(contents) => session.reply_resource_contents(request.id, [move contents]),
+                .None => session.reply_error(request.id, mcp.resource_not_found(request.uri)),
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn serve_stdio(mut session: mcp.Session)
+    needs { std.sys.Stdio, Skills, Log } fails { mcp.stdio.Error } {
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        dispatch(mut session, move event)
+    }
+}

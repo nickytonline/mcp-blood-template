@@ -1,0 +1,10 @@
+.blood/
+/mcp-blood-template
+/server
+*.exe
+*.dll
+*.o
+*.obj
+*.pdb
+.env
+.DS_Store

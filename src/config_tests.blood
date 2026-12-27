@@ -1,0 +1,31 @@
+namespace template
+
+test "config defaults to local HTTP and honors environment and stdio" {
+    provide { std.sys.Env.Test } {
+        let defaults = load_config()?
+        assert defaults.port == 3000 && defaults.host == "127.0.0.1"
+        assert !defaults.stdio && defaults.name == "mcp-blood-template"
+        std.sys.Env.Test.set("PORT", "9988")
+        std.sys.Env.Test.set("SERVER_NAME", "custom")
+        std.sys.Env.Test.set("SERVER_VERSION", "2.0")
+        std.sys.Env.Test.push_arg("--stdio")
+        let config = load_config()?
+        assert config.stdio && config.name == "custom"
+        assert config.port == 9988 && config.version == "2.0"
+    }
+}
+
+test "invalid configuration fails before any I/O" {
+    provide { std.sys.Env.Test } {
+        for value in ["0", "-1", "65536", "bad", "18446744073709551616"] {
+            std.sys.Env.Test.set("PORT", value)
+            assert (try load_config()).is_err()
+        }
+        std.sys.Env.Test.unset("PORT")
+        std.sys.Env.Test.set("LOG_LEVEL", "trace")
+        assert (try load_config()).is_err()
+        std.sys.Env.Test.unset("LOG_LEVEL")
+        std.sys.Env.Test.push_arg("--typo")
+        assert (try load_config()).is_err()
+    }
+}

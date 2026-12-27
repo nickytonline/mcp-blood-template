@@ -1,0 +1,89 @@
+namespace template
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EchoArgs { message: str }
+
+@derive(std.Json)
+priv struct EchoOutput { echo: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ManifestArgs { name: str }
+
+priv fn read_only() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: .Some(true),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+}
+
+priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    let echo_input = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"message":{"type":"string","description":"The message to echo back"}},"required":["message"],"additionalProperties":false}"#,
+    )?
+    let echo_output = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"echo":{"type":"string"}},"required":["echo"],"additionalProperties":false}"#,
+    )?
+    let manifest_input = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"name":{"type":"string","description":"Bundled skill name, e.g. example-server"}},"required":["name"],"additionalProperties":false}"#,
+    )?
+    let manifest_output = mcp.Schema.parse(r#"{
+        "type":"object",
+        "properties":{
+            "uri":{"type":"string"},
+            "frontmatter":{
+                "type":"object",
+                "properties":{"name":{"type":"string"},"description":{"type":"string"}},
+                "required":["name","description"]
+            },
+            "resources":{"type":"array","items":{
+                "type":"object",
+                "properties":{"uri":{"type":"string"},"size":{"type":"integer","minimum":0},"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}},
+                "required":["uri","size","digest"]
+            }}
+        },
+        "required":["uri","frontmatter","resources"]
+    }"#)?
+    [
+        mcp.Tool.new("echo", "Echo back the provided message.", move echo_input)
+            .with_title("Echo")
+            .with_output_schema(move echo_output)
+            .with_annotations(read_only()),
+        mcp.Tool.new("skill_manifest", "List files and SHA-256 digests for a bundled skill.", move manifest_input)
+            .with_title("Skill manifest")
+            .with_output_schema(move manifest_output)
+            .with_annotations(read_only()),
+    ]
+}
+
+priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
+    needs { Skills } fails { std.json.Bad, mcp.Error, UnknownSkill } {
+    match call.name {
+        "echo" => {
+            let args = call.decode<EchoArgs>()?
+            mcp.Tool.Result.structured(EchoOutput { echo: args.message })?
+        }
+        "skill_manifest" => {
+            let args = call.decode<ManifestArgs>()?
+            let manifest = Skills.manifest(args.name)?
+            mcp.Tool.Result.structured(manifest)?
+        }
+        _ => mcp.Tool.Result.error("Tool handler unavailable"),
+    }
+}
+
+priv fn call_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Skills, Log } {
+    let result = execute(call) catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema."),
+        UnknownSkill {} => mcp.Tool.Result.error("Unknown skill. Check resources/list for bundled skills."),
+        mcp.Error { .. } => mcp.Tool.Result.error("Unable to encode the tool result."),
+    }
+    if result.is_error() {
+        Log.write("error", "Tool execution failed", .Some(call.name.clone()))
+    } else {
+        Log.write("info", "Tool executed", .Some(call.name.clone()))
+    }
+    result
+}

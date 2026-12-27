@@ -1,0 +1,47 @@
+# Blood upstream notes
+
+Tested with [Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), commit [427981f](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46), on macOS arm64 and in an Ubuntu 24.04 arm64 container. These are independent topics for the [Blood issue tracker](https://github.com/anomalyco/blood/issues). Check for existing issues before filing.
+
+## Feature request — support MCP multi-round input
+
+The [MCP README](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md) explicitly excludes `input_required`. [Tool.Result](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/types.blood) models success and error. The application cannot return an embedded elicitation request or inspect typed retry responses through [Tool.Call](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood).
+
+A useful test would call a tool with no arguments, receive a form request, then retry on a fresh 2026 session with `inputResponses`. Include accept, decline, cancel, malformed accepted content and clients without elicitation support. The API needs capability information and typed request and response values. Legacy server-initiated requests would need separate correlation support. The example uses `skill_manifest` until then.
+
+## Feature request — register extension capabilities and methods
+
+Send the following to `./server --stdio`, one line per message.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Discovery has no extension map and the second response is `-32601`. [Catalog.Spec](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/catalog.blood) has no registry for extensions. [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood) consumes unknown methods before application dispatch.
+
+Allow a server to declare `io.modelcontextprotocol/skills` with an empty capability object, opt into `skills/list` and `skills/get`, and receive a method, parameters, metadata and call handle. A generic reply operation should retain request correlation, error handling and modern cacheable-result fields. Unregistered methods should still yield `-32601`. In this template the manifest is a separate resource because `mcp.Resource` also lacks a digest field.
+
+## Observability — expose the wire request ID to handlers
+
+`mcp.Tool.Call.id` is a session-local opaque `CallId`. The original JSON-RPC string or integer is unavailable to a handler served by `mcp.stdio.Runner`. A read-only accessor from the in-flight call handle to the original ID would let structured application logs correlate with client traces. The template currently generates a process-local execution number.
+
+## Runtime diagnostics — uncaught typed failures lose the message
+
+Reproduced on macOS arm64 with Blood 0.0.25, store vintage `#e480e909`. In an empty folder create `package.blood` containing `Package { name: "repro", entry: "repro.main" }` and this `main.blood`.
+
+```blood
+namespace repro
+
+@derive(Show)
+priv struct InvalidConfig { message: str }
+
+pub fn main() fails { InvalidConfig } {
+    fail InvalidConfig { message: "PORT must be in 1..65535" }
+}
+```
+
+`blood check` passes and `blood run` exits 1 with only `blood failure: repro.InvalidConfig`. An opt-in diagnostic that uses `Show` would help during development. The template catches failures in `main` and emits explicit, safe messages on stderr.
+
+## Linux linker warning
+
+The Docker build on Ubuntu 24.04 arm64 emitted `/usr/bin/ld: warning: -z pack-relative-relocs ignored` during `blood --frozen build -o /server`. The binary passed the container health check and a real MCP call. Investigate whether the linker flag should be gated on target support. This warning did not block the build.

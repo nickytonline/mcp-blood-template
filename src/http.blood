@@ -1,0 +1,108 @@
+namespace template
+
+// Only a real initialize request moves Session into Initializing. Modern clients
+// never enter this table. Keep legacy sessions bounded even without DELETE.
+priv struct Legacy {
+    id: str
+    last_used: u64
+    session: mcp.Session
+}
+
+priv const IDLE_NS: u64 = 900_000_000_000
+priv const MAX_SESSIONS: u64 = 128
+
+priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64) -> Option<Legacy> {
+    sessions.retain({ item => now - item.last_used < IDLE_NS })
+    for i in 0..sessions.len() {
+        if sessions[i].id == id { return .Some(sessions.swap_remove(i) ?? return .None) }
+    }
+    .None
+}
+
+priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { Skills, Log } {
+    if session.feed(body) is .Some(event) {
+        dispatch(mut session, move event)
+    }
+    // No subscriptions or progress. A POST yields one JSON reply or an accepted notification.
+    let frames = session.take_outbound()
+    if frames.is_empty() { return http.Response.empty(202) }
+    if frames.len() != 1 { return http.Response.status(500) }
+    let frame = frames.pop() ?? return http.Response.status(500)
+    let text = frame.bytes.into_str_lossy()
+    let code = (try {
+        let error = std.json.Cursor.new(text).field("error")?
+        error.field("code")?.as_i64()?
+    })
+    let status: u16 = if code is .Ok(-32700) || code is .Ok(-32600) { 400 } else { 200 }
+    http.Response.text(status, move text).with_content_type("application/json")
+}
+
+priv layer HttpApp(server: Server): http.App needs { Skills, Log, std.sys.Clock, std.sys.Random } {
+    let sessions: std.sync.Shared<std.sync.Mutex<Vec<Legacy>>> = std.sync.Shared.new_mutex<Vec<Legacy>>([])
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", 0)?
+        b.add(.Post, "/mcp", 1)?
+        b.add(.Delete, "/mcp", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        if req.route_id() == 0 {
+            return http.Response.ok(r#"{"status":"ok"}"#).with_content_type("application/json")
+        }
+        // Native clients send no Origin. No browser origins are trusted by default.
+        if req.header("Origin").is_some() { return http.Response.status(403) }
+        let deleting = req.route_id() == 2
+        if !deleting {
+            let content_type = req.header("Content-Type") ?? ""
+            let media = content_type.split(";").get(0) ?? ""
+            if !std.text.eq_ignore_ascii_case(media.trim(), "application/json") {
+                return http.Response.status(415)
+            }
+        }
+        if req.header("MCP-Protocol-Version") is .Some(version) && mcp.Version.parse(version).is_none() {
+            return http.Response.status(400)
+        }
+        let now = std.sys.Clock.now()
+        if req.header("Mcp-Session-Id") is .Some(id) {
+            let entry = std.sync.Shared.with_mutex(sessions, { mut items =>
+                take_session(mut items, id, now)
+            }) ?? return http.Response.status(404)
+            if deleting { return http.Response.no_content() }
+            let answer = exchange(mut entry.session, req.body_bytes())
+            entry.last_used = now
+            std.sync.Shared.with_mutex(sessions, { mut items => items.push(move entry) })
+            return answer
+        }
+        if deleting { return http.Response.status(400) }
+        let session = new_session(server) ?? return http.Response.status(500)
+        let answer = exchange(mut session, req.body_bytes())
+        if session.phase() is .Initializing {
+            let id = std.enc.hex_str(std.sys.Random.bytes(24) ?? return http.Response.status(500))
+            let entry = Legacy { id: id.clone(), last_used: now, session }
+            let stored = std.sync.Shared.with_mutex(sessions, { mut items =>
+                items.retain({ item => now - item.last_used < IDLE_NS })
+                if items.len() >= MAX_SESSIONS { return false }
+                items.push(move entry)
+                true
+            })
+            if !stored { return http.Response.status(503) }
+            return answer.with_header("Mcp-Session-Id", id)
+        }
+        answer
+    }
+}
+
+priv fn serve_http(config: Config)
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, Log }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let addr = if config.host == "0.0.0.0" { http.ANY_ADDR } else { http.LOOPBACK }
+    let listener = http.listen_on(addr, config.port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    Log.write("info", "Listening on http://${config.host}:${config.port}/mcp", .None)
+    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+    Log.write("info", "Server stopped", .None)
+}
