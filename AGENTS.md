@@ -10,14 +10,14 @@ blood run
 blood run -- --stdio
 ```
 
-Before submitting, run these from the repository root.
+Before submitting, run these from the repository root. The separate Blood package under `tests/` uses `curl` and `openssl` against the compiled binary. Disable verdict caching for that suite so it also catches changes to the binary and bundled assets.
 
 ```sh
 blood check
 blood lint
 blood test
 blood build -o server
-python3 tests/e2e.py
+(cd tests && blood check && blood lint && BLOOD_NO_VERDICT_CACHE=1 blood test)
 ```
 
 Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health` and read the packaged skill, then run `docker compose down`.

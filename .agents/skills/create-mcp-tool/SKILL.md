@@ -62,5 +62,5 @@ Map expected failures to safe `mcp.Tool.Result.error` messages in `call_tool`. S
 ## 4. Verify both transports
 
 - Use `register_server` in `src/server_tests.blood`. Cover discovery, annotations, structured output, the JSON text fallback, invalid input, typed failures and a successful call after failure.
-- Extend `tests/e2e.py`, including its expected tool names. Exercise `tools/call` over HTTP and stdio. For `count_bytes`, use a multibyte input such as `é` and assert `bytes == 2`.
+- Extend `tests/src/transport_tests.blood`, including its expected tool names. Exercise `tools/call` over HTTP and stdio. For `count_bytes`, use a multibyte input such as `é` and assert `bytes == 2`.
 - Update `README.md` and the published skill under `skills/`. Run the checks in `AGENTS.md`.

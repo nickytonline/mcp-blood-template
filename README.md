@@ -115,10 +115,10 @@ blood check
 blood lint
 blood test
 blood build -o server
-python3 tests/e2e.py
+(cd tests && blood check && blood lint && BLOOD_NO_VERDICT_CACHE=1 blood test)
 ```
 
-The Blood tests use in-memory host layers, the HTTP router and the stdio runner. The Python standard-library suite launches the native binary on loopback, checks both protocol eras, verifies the bundled bytes independently, feeds stdin and exercises graceful shutdown. CI runs both suites. Python is only needed for that test harness.
+The root Blood tests use in-memory host layers, the HTTP router and the stdio runner. The separate [Blood transport suite](tests/src/transport_tests.blood) starts the built server, checks both protocol eras on loopback with `curl`, verifies the skill digest with `openssl`, exercises stdio and checks graceful shutdown. It bypasses the test verdict cache so changes to the server binary and bundled files are always exercised.
 
 | File | Responsibility |
 | --- | --- |
