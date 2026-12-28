@@ -56,7 +56,10 @@ test "HTTP requests and resolves stateless forms with accept, decline and cancel
         let tool = find_item(tools, "name", "elicit_echo")?
         assert tool.get("inputSchema")?.get("additionalProperties")?.as_bool() is .Some(false)
         let outputs = tool.get("outputSchema")?.get("properties")?
-        assert outputs.get("echo")?.get("type")?.encode() == r#"["string","null"]"#
+        let choices = outputs.get("echo")?.get("anyOf")?
+        assert choices.len() == 2
+        assert choices.at(0)?.get("type")?.as_str() is .Some("string")
+        assert choices.at(1)?.get("type")?.as_str() is .Some("null")
         assert tool.get("annotations")?.get("readOnlyHint")?.as_bool() is .Some(true)
         check_prompt(round_trip(port, "first")?)?
         let input = r#"{"message":{"action":"accept","content":{"message":"Hello\n🩸"}}}"#

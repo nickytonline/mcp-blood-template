@@ -16,7 +16,7 @@ priv fn elicit_tool() -> mcp.Tool fails { mcp.Error } {
     let input = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
     let output = mcp.Schema.parse(r#"{
         "type":"object","properties":{
-            "echo":{"type":["string","null"]},
+            "echo":{"anyOf":[{"type":"string"},{"type":"null"}]},
             "reason":{"type":"string","description":"Why no message was echoed"}
         },"required":["echo"],"additionalProperties":false
     }"#)?
