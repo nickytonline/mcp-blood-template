@@ -61,3 +61,7 @@ The [Events beta](https://github.com/modelcontextprotocol/ext-events/blob/537c03
 The HTTP adapter calls `Session.feed` first and only claims recognized modern Events requests after `-32601`. The local package uses `pkg/jsonrpc` for envelopes. A generic extension registry would remove the need to recover that rejected request, patch the discovery response, and supply `serverInfo` explicitly. The stdio runner needs an equivalent request hook and cancellation-aware notification delivery to support Events there.
 
 One encoding detail matters for extensions. On 0.0.25, `@std.Json(rename_all: "camelCase")` encodes a field called `_meta` as `meta`. Use `@std.Json(rename: "_meta")` on the field. The package tests check the spelling and preserve both numeric and string subscription IDs.
+
+## HTTP streaming and signal handling
+
+An idle `http.StreamApp` SSE connection closes immediately when `http.SignalCycle.begin` receives SIGTERM. The stream disappears before the application can send a required final JSON-RPC result. Reproduce this with the shutdown case in [the Events transport tests](../tests/src/events_tests.blood) by replacing the explicit reactor wait with `cycle.begin`. A pre-drain hook would let stream handlers enqueue their final frames. The template currently uses `Reactor.wait_until`, checks signals, sends the result, then calls `SignalCycle.end` with `.Stop`.
