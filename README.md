@@ -67,7 +67,7 @@ Call `echo` from an [MCP Apps host](https://modelcontextprotocol.io/extensions/a
 
 OAuth is optional. **Client ID Metadata Documents (CIMD) are enabled by default in the OAuth demo.** Inspector uses a public HTTPS URL as its client ID. Keycloak reads the document and checks the callback. The demo also accepts a pre-registered client and exposes no Dynamic Client Registration (DCR) endpoint.
 
-Use Docker Compose, OpenSSL 3+ and Python 3 for the local HTTPS demo.
+Use Docker Compose, OpenSSL 3+ and `jq` for the local HTTPS demo.
 
 ```sh
 sh scripts/oauth-demo.sh up
@@ -162,13 +162,13 @@ blood check
 blood lint
 blood test
 blood build -o server
-python3 tests/e2e.py
+(cd tests && blood check && blood lint && BLOOD_NO_VERDICT_CACHE=1 blood test)
 ```
 
 | Tests | What they check |
 | --- | --- |
 | [Blood](src/server_tests.blood) | Built-in `test` blocks and `assert` exercise the router, MCP sessions, stdio, skills, configuration, widgets and authorization with test effect layers. |
-| [Python standard library](tests/e2e.py) | An independent client starts the binary, checks both protocol eras over real sockets and pipes, verifies skill bytes and digests, then checks shutdown. |
+| [Blood transport suite](tests/src/transport_tests.blood) | Starts the compiled server, checks both protocol eras with `curl`, compares the skill digest with `openssl`, exercises real stdio pipes and verifies shutdown. Disable verdict caching to rerun against the current binary and assets. |
 | [TypeScript and Playwright](widgets/tests) | Chromium runs the interactive iframe with the official AppBridge. CI repeats the [OAuth tests](docs/OAUTH.md#automated-checks) with CIMD enabled and disabled. |
 
 Build the native server before running the browser suite.

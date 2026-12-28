@@ -27,7 +27,12 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build -o server
-      - run: python3 tests/e2e.py
+      - name: Test the compiled server over HTTP and stdio
+        working-directory: tests
+        run: |
+          blood check
+          blood lint
+          BLOOD_NO_VERDICT_CACHE=1 blood test
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24

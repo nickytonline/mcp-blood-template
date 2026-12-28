@@ -17,7 +17,7 @@ On `2026-07-28` use `server/discover`. On a 2025 connection use `initialize`. Th
 
 1. Find `skill://example-server/manifest.json` via `resources/list`. Read it using `resources/read` with `{"uri":"skill://example-server/manifest.json"}`, adding the usual modern metadata when required. Parse `contents[0].text` as JSON. Alternatively call `skill_manifest` with `{"name":"example-server"}` and use `structuredContent`.
 2. The manifest gives the entry `uri`, `frontmatter.name`, `frontmatter.description` and a `resources` array. Each entry has `uri`, `size` in bytes and `digest` in the form `sha256:<lowercase hex>`. The generated manifest excludes itself.
-3. Read each exact URI. Encode text as UTF-8 without changing whitespace, or decode the blob from base64. Compare length and SHA-256 against the manifest. The end-to-end test does this with Python's `hashlib`.
+3. Read each exact URI. Encode text as UTF-8 without changing whitespace, or decode the blob from base64. Compare length and SHA-256 against the manifest. The [Blood transport tests](../tests/src/transport_tests.blood) check the digest independently with `openssl dgst -sha256`.
 4. Refresh manifest and content together if they disagree. Unknown resource URIs return `-32002` on 2025 requests and `-32602` on 2026 requests.
 
 The process serves a snapshot. Changes ship with the next restart. Modern discovery, lists and reads have a five-minute cache policy. Blood applies a single policy to the session. The public template uses `.Public` and [OAuth](OAUTH.md) uses `.Private`. Keep any user-specific results private.

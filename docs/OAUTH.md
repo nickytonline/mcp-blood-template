@@ -4,7 +4,7 @@ The Blood binary can serve either public HTTP or a protected OAuth resource. Cho
 
 ## Try the complete flow locally
 
-Use Docker Compose v2, OpenSSL 3+, Python 3 and a POSIX shell from the repository root. The launcher uses Python to combine two JSON files before Keycloak starts. The Blood server runs independently.
+Use Docker Compose v2, OpenSSL 3+ and a POSIX shell from the repository root. With CIMD enabled, the launcher uses `jq` to combine the base realm and client policy before Keycloak starts. The Blood server runs independently.
 
 ```sh
 sh scripts/oauth-demo.sh up

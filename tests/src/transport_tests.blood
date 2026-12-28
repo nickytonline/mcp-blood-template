@@ -1,0 +1,278 @@
+namespace transport
+
+priv fn server(port: u16) -> std.sys.Command {
+    let cmd = std.sys.command("../server")
+    cmd.env = .Some([
+        "HOST=127.0.0.1", "PORT=$port", "SERVER_NAME=e2e", "SERVER_VERSION=1.0",
+        "SKILLS_DIR=../skills", "WIDGETS_DIR=../widgets/static", "LOG_LEVEL=info",
+    ])
+    cmd.timeout_ns = 10_000_000_000
+    cmd
+}
+
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.local_port(socket)?
+}
+
+priv fn start(port: u16) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(server(port), std.sys.SpawnOptions.piped())?
+    errdefer std.sys.IoChild.abort(move child)
+    for _ in 0..100 {
+        if (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) is .Ok(socket) {
+            std.sys.Net.close_quiet(move socket)
+            return move child
+        }
+        if child.try_wait()?.is_some() { break }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    fail std.sys.io(std.sys.IoKind.TimedOut, "waiting for ../server")
+}
+
+priv fn stop(move child: std.sys.IoChild) needs { std.sys.Process, std.test.Asserts } {
+    let signal = try std.sys.Process.kill(child.pid().to_u64(), 15)
+    let exit = try std.sys.IoChild.wait(move child)
+    assert signal.is_ok()
+    assert exit is .Ok(.Code { code: 0 })
+}
+
+priv struct Reply {
+    headers: str
+    body: str
+}
+
+priv fn reply_header(reply: Reply, name: str) -> Option<str> {
+    for line in reply.headers.lines() {
+        let pair = std.text.split_once(line, ":") ?? continue
+        if std.text.eq_ignore_ascii_case(pair.before, name) { return .Some(pair.after.trim()) }
+    }
+    .None
+}
+
+// Use an independent HTTP client. Preserve traversal paths and ignore local curl settings.
+priv fn request(port: u16, verb: str, path: str, status: u16, body: str = "",
+                headers: Vec<str> = [], mime: str = "application/json; charset=utf-8") -> Reply
+    needs { std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.sys.Nonzero, NotFound } {
+    let cmd = std.sys.command("curl")
+    cmd.timeout_ns = 6_000_000_000
+    cmd.args = [
+        "-q", "--noproxy", "*", "--path-as-is", "--max-time", "5", "-siS", "-X", verb.clone(),
+        "-H", "Content-Type: $mime", "-H", "Accept: application/json, text/event-stream",
+    ]
+    for header in headers {
+        cmd.args.push("-H")
+        cmd.args.push(header.clone())
+    }
+    if !body.is_empty() {
+        cmd.args.push("--data-binary")
+        cmd.args.push(body.clone())
+    }
+    cmd.args.push("http://127.0.0.1:$port$path")
+    let response = std.sys.Process.run(cmd)?
+    let parts = std.text.split_once(response.stdout, "\r\n\r\n")?
+    std.test.assert_eq("$verb $path", parts.before.split(" ")[1], "$status")
+    Reply { headers: parts.before, body: parts.after }
+}
+
+priv const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+priv const SKILL: str = "skill://example-server/SKILL.md"
+
+// Pass the fields of params as JSON so invalid arguments can be tested on the wire.
+priv fn rpc(method: str, fields: str = "", modern: bool = true) -> str {
+    let params = fields.clone()
+    if modern {
+        if !fields.is_empty() { params.push(",") }
+        params.push(META)
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":\"request-1\",\"method\":\"$method\",\"params\":{$params}}"
+}
+
+priv fn modern(port: u16, method: str, fields: str = "") -> std.json.Value
+    needs { std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.sys.Nonzero, NotFound, std.json.Bad } {
+    let reply = request(port, "POST", "/mcp", 200, rpc(method, fields), ["MCP-Protocol-Version: 2026-07-28"])?
+    assert reply_header(reply, "Mcp-Session-Id").is_none()
+    let data = std.json.Value.parse(reply.body)?
+    assert data.get("id")?.as_str() is .Some("request-1")
+    let result = data.get("result")?
+    assert result.get("resultType")?.as_str() is .Some("complete")
+    let info = result.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?
+    assert info.get("name")?.as_str() is .Some("e2e")
+    if method != "tools/call" {
+        assert result.get("ttlMs")?.as_u64() is .Some(300_000)
+        assert result.get("cacheScope")?.as_str() is .Some("public")
+    }
+    result
+}
+
+priv fn find_item(items: std.json.Value, key: str, name: str) -> std.json.Value fails { NotFound } {
+    for i in 0..items.len() {
+        let item = items.at(i)?
+        if item.get(key)?.as_str() is .Some(text) && text == name { return item }
+    }
+    fail NotFound {}
+}
+
+priv fn stdio(input: str) -> std.sys.Output needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = server(3000)
+    cmd.args = ["--stdio"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let write = try child.write_all(std.bytes.of_str(input))
+    let output = std.sys.IoChild.close(move child)?
+    assert write.is_ok()
+    assert output.status is .Code { code: 0 }
+    output
+}
+
+test "HTTP checks health, method, MIME, origin and malformed JSON, then shuts down on SIGTERM" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let health = request(port, "GET", "/health", 200)?
+        assert std.json.Value.parse(health.body)? == std.json.Value.parse(r#"{"status":"ok"}"#)?
+        let _ = request(port, "GET", "/mcp", 405)?
+        let _ = request(port, "GET", "/missing", 404)?
+        let _ = request(port, "POST", "/mcp", 415, "{}", [], "text/plain")?
+        let _ = request(port, "POST", "/mcp", 403, "{}", ["Origin: https://untrusted.invalid"])?
+        let bad = request(port, "POST", "/mcp", 400, "{")?
+        assert std.json.Value.parse(bad.body)?.get("error")?.get("code")?.as_i64() is .Some(-32700)
+    }
+}
+
+test "discovery, tool schemas, annotations, errors and structured echo" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let discovery = modern(port, "server/discover")?
+        assert discovery.get("supportedVersions")?.encode() == r#"["2026-07-28","2025-11-25","2025-06-18"]"#
+        let capabilities = discovery.get("capabilities")?
+        assert (try capabilities.get("extensions")).is_err()
+        assert discovery.get("instructions")?.as_str() is .Some(text) && text.contains(SKILL)
+        let tools = modern(port, "tools/list")?.get("tools")?
+        assert tools.len() == 2
+        let echo = find_item(tools, "name", "echo")?
+        let _ = find_item(tools, "name", "skill_manifest")?
+        assert echo.get("inputSchema")?.get("required")?.encode() == r#"["message"]"#
+        assert echo.get("outputSchema")?.get("required")?.encode() == r#"["echo"]"#
+        let hints = echo.get("annotations")?
+        assert hints.len() == 3
+        assert hints.get("readOnlyHint")?.as_bool() is .Some(true)
+        assert hints.get("idempotentHint")?.as_bool() is .Some(true)
+        assert hints.get("openWorldHint")?.as_bool() is .Some(false)
+        for args in ["{}", r#"{"message":12}"#, r#"{"message":"x","extra":"y"}"#] {
+            let bad = modern(port, "tools/call", "\"name\":\"echo\",\"arguments\":$args")?
+            assert bad.get("isError")?.as_bool() is .Some(true)
+        }
+        let missing = modern(port, "tools/call", r#""name":"skill_manifest","arguments":{"name":"absent"}"#)?
+        assert missing.get("isError")?.as_bool() is .Some(true)
+        let result = modern(port, "tools/call", r#""name":"echo","arguments":{"message":"Two lines\n\"quoted\" 🩸"}"#)?
+        let structured = result.get("structuredContent")?
+        assert structured.len() == 1
+        assert structured.get("echo")?.as_str() is .Some("Two lines\n\"quoted\" 🩸")
+        let text = result.get("content")?.at(0)?.get("text")?.as_str() ?? ""
+        assert std.json.Value.parse(text)? == structured
+    }
+}
+
+test "skill resource, manifest and tool agree with the original file and OpenSSL digest" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let path = "../skills/example-server/SKILL.md"
+        let original = std.sys.Fs.read_text(path)?
+        let cmd = std.sys.command("openssl")
+        cmd.args = ["dgst", "-sha256", "-r", path]
+        cmd.timeout_ns = 5_000_000_000
+        let digest = std.text.split_once(std.sys.Process.run(cmd)?.stdout, " ")?.before
+        assert digest.len() == 64
+        let list = modern(port, "resources/list")?.get("resources")?
+        let file = find_item(list, "uri", SKILL)?
+        assert file.get("size")?.as_u64() == .Some(original.len())
+        assert file.get("mimeType")?.as_str() is .Some("text/markdown")
+        let read = modern(port, "resources/read", "\"uri\":\"$SKILL\"")?
+        assert read.get("contents")?.at(0)?.get("text")?.as_str() == .Some(original.clone())
+        let data = modern(port, "resources/read", r#""uri":"skill://example-server/manifest.json""#)?
+        let manifest = std.json.Value.parse(data.get("contents")?.at(0)?.get("text")?.as_str() ?? "")?
+        let files = manifest.get("resources")?
+        assert files.len() == 1
+        let entry = find_item(files, "uri", SKILL)?
+        assert entry.len() == 3
+        assert entry.get("size")?.as_u64() == .Some(original.len())
+        assert entry.get("digest")?.as_str() == .Some("sha256:$digest")
+        let tool = modern(port, "tools/call", r#""name":"skill_manifest","arguments":{"name":"example-server"}"#)?
+        assert tool.get("structuredContent")? == manifest
+        let missing = rpc("resources/read", r#""uri":"skill://example-server/../.env""#)
+        let error = request(port, "POST", "/mcp", 200, missing)?
+        assert std.json.Value.parse(error.body)?.get("error")?.get("code")?.as_i64() is .Some(-32602)
+        let unsupported = request(port, "POST", "/mcp", 200, rpc("skills/list"))?
+        assert std.json.Value.parse(unsupported.body)?.get("error")?.get("code")?.as_i64() is .Some(-32601)
+    }
+}
+
+priv fn initialize(port: u16, version: str) -> Vec<str>
+    needs { std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.sys.Nonzero, NotFound, std.json.Bad } {
+    let client = r#""clientInfo":{"name":"test","version":"1"},"capabilities":{}"#
+    let init = rpc("initialize", "\"protocolVersion\":\"$version\",$client", false)
+    let reply = request(port, "POST", "/mcp", 200, init)?
+    let result = std.json.Value.parse(reply.body)?.get("result")?
+    assert result.get("protocolVersion")?.as_str() == .Some(version.clone())
+    let id = reply_header(reply, "Mcp-Session-Id") ?? ""
+    assert !id.is_empty()
+    let headers: Vec<str> = ["Mcp-Session-Id: $id", "MCP-Protocol-Version: $version"]
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    let _ = request(port, "POST", "/mcp", 202, ready, headers)?
+    headers
+}
+
+test "both 2025 revisions negotiate, call tools and reject deleted sessions" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        for version in ["2025-11-25", "2025-06-18"] {
+            let headers = initialize(port, version)?
+            let fields = "\"name\":\"echo\",\"arguments\":{\"message\":\"$version\"}"
+            let call = rpc("tools/call", fields, false)
+            let reply = request(port, "POST", "/mcp", 200, call, headers)?
+            let result = std.json.Value.parse(reply.body)?.get("result")?
+            assert (try result.get("resultType")).is_err()
+            assert result.get("structuredContent")?.get("echo")?.as_str() == .Some(version.clone())
+            let read = rpc("resources/read", r#""uri":"skill://example-server/nope""#, false)
+            let missing = request(port, "POST", "/mcp", 200, read, headers)?
+            assert std.json.Value.parse(missing.body)?.get("error")?.get("code")?.as_i64() is .Some(-32002)
+            let _ = request(port, "DELETE", "/mcp", 204, "", headers)?
+            let _ = request(port, "POST", "/mcp", 404, call, headers)?
+        }
+    }
+}
+
+test "invalid config explains the problem on stderr and exits unsuccessfully" {
+    provide { std.sys.Host } {
+        let cmd = server(3000)
+        cmd.env = .Some(["PORT=65536"])
+        let output = std.sys.Process.run_status(cmd)?
+        assert output.status is .Code { code } && code != 0
+        assert output.stdout.is_empty()
+        let error = std.json.Value.parse(output.stderr)?
+        assert error.get("message")?.as_str() is .Some(message) && message.contains("PORT")
+    }
+}
+
+test "piped stdio accepts a final line without newline and redacts tool inputs" {
+    provide { std.sys.Host } {
+        let call = rpc("tools/call", r#""name":"echo","arguments":{"message":"secret sample"}"#)
+        let output = stdio(call)?
+        let result = std.json.Value.parse(output.stdout)?.get("result")?
+        assert result.get("structuredContent")?.get("echo")?.as_str() is .Some("secret sample")
+        assert std.json.Value.parse(output.stderr)?.get("toolName")?.as_str() is .Some("echo")
+        assert !output.stderr.contains("secret sample")
+    }
+}

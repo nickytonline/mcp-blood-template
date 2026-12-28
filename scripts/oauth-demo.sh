@@ -32,7 +32,14 @@ case "${1:-}" in
       chmod 644 .oauth/ca.pem .oauth/localhost.pem
     fi
     if [ "$MCP_CIMD" = 1 ]; then
-      python3 oauth/cimd/realm.py > .oauth/cimd-realm.json
+      # Merge disjoint realm settings. Keycloak resolves the secret placeholders.
+      jq -es '
+        if length != 2 or any(.[]; type != "object") then
+          error("Expected a realm and a CIMD policy")
+        elif (add | length) != (map(length) | add) then
+          error("CIMD must not overwrite existing realm settings")
+        else add end
+      ' oauth/mcp-realm.json oauth/cimd/policy.json > .oauth/cimd-realm.json
       chmod 644 .oauth/cimd-realm.json
     fi
     set -- up --build --wait --wait-timeout 180
