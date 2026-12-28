@@ -1,0 +1,54 @@
+# Self-contained loopback demo. Start with sh scripts/oauth-demo.sh up.
+services:
+  edge:
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    volumes:
+      - ./oauth/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./.oauth/localhost.pem:/tls/localhost.pem:ro
+      - ./.oauth/localhost.key:/tls/localhost.key:ro
+    ports:
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:3200:3200"
+  keycloak:
+    network_mode: service:edge
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    command: ["start-dev", "--import-realm", "--features=resource-indicators"]
+    environment:
+      KC_HOSTNAME: https://localhost:8443
+      KC_HTTP_HOST: 127.0.0.1
+      KC_PROXY_HEADERS: xforwarded
+      KC_PROXY_TRUSTED_ADDRESSES: 127.0.0.1
+      KC_HTTP_PORT: 8180
+      KC_HEALTH_ENABLED: "true"
+      MCP_DEMO_PASSWORD: ${MCP_DEMO_PASSWORD:?Run sh scripts/oauth-demo.sh up}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?Run sh scripts/oauth-demo.sh up}
+    volumes:
+      - ./oauth/mcp-realm.json:/opt/keycloak/data/import/mcp-realm.json:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -ec 'exec 3<>/dev/tcp/127.0.0.1/9000;
+          printf "GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          read -r line <&3; [[ "$$line" == *" 200 "* ]]'
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 30s
+  mcp:
+    build: .
+    network_mode: service:edge
+    volumes:
+      - ./.oauth/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      HOST: 127.0.0.1
+      MCP_AUTH: oauth
+      MCP_PUBLIC_URL: https://localhost:3200/mcp
+      OAUTH_ISSUER: https://localhost:8443/realms/mcp
+      OAUTH_INTROSPECTION_URL: https://localhost:8443/realms/mcp/protocol/openid-connect/token/introspect
+      OAUTH_CLIENT_ID: https://localhost:3200/mcp
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?Run sh scripts/oauth-demo.sh up}
+      OAUTH_SCOPE: mcp:access

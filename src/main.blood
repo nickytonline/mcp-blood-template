@@ -3,17 +3,25 @@ namespace template
 priv fn serve(config: Config)
     needs {
         Log, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock,
-        std.sys.Net, std.sys.Signals, std.sys.Poll
+        std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Env
     }
-    fails { BadWidget, BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
+    fails { InvalidConfig, BadWidget, BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
     let bundle = load_bundle(config.skills_dir)?
     let server = register_server(config, mut bundle)?
     provide { BundledResources(bundle) } {
         if config.stdio {
             let session = new_session(server)?
             serve_stdio(mut session)?
+        } else if load_oauth()? is .Some(oauth) {
+            // The separate public widget GET stays cacheable without credentials.
+            server.config.cache.scope = .Private
+            let url = http.parse_url(oauth.introspection) ?? fail InvalidConfig { message: "Invalid introspection URL" }
+            let policy = http.ClientFetchConfig { allow_private_ips: url.host == "localhost" }
+            provide { http.DnsLookup, http.ClientFetch(policy), OAuthAccess(oauth), HttpApp(server) } {
+                serve_http(config)?
+            }
         } else {
-            provide { HttpApp(server) } { serve_http(config)? }
+            provide { PublicAccess, HttpApp(server) } { serve_http(config)? }
         }
     }
 }
@@ -32,6 +40,7 @@ pub fn main() -> u8 {
                 serve(config)?
                 return 0
             } catch {
+                InvalidConfig { message } => Log.write("error", message, .None),
                 BadWidget { message } => Log.write("error", message, .None),
                 BadSkill { message } => Log.write("error", message, .None),
                 std.sys.IoError { kind, path } => Log.write("error", "I/O failure $kind ($path)", .None),

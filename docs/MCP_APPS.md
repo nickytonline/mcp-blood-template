@@ -10,11 +10,11 @@ For an interactive app, the host loads the HTML in a sandboxed iframe. The [Apps
 
 ## What is public
 
-This example requires no credentials. Keep the default loopback binding during local development. The browser Origin restriction on `/mcp` still applies. It is independent of user authentication.
+By default this example requires no credentials. The [OAuth Compose stack](OAUTH.md) enforces the following split on HTTPS. Keep the default loopback binding during local development. The browser Origin restriction on `/mcp` still applies. It is independent of user authentication.
 
-When deploying with OAuth, the [Pomerium template](https://github.com/pomerium/mcp-app-typescript-template#production-deployment) separates protected MCP traffic from public widget assets. The same split works with a reverse proxy here.
+When deploying on your own infrastructure, preserve these route policies.
 
-| Route | Policy when adding OAuth |
+| Route | Policy with OAuth enabled |
 | --- | --- |
 | `/mcp` | Protect all MCP methods, including `resources/read`. The host supplies its authorization. |
 | `GET /widgets/<tool>.html` | Allow anonymous requests with no redirect to login. Preserve the HTML content type. The response allows cross-origin reads without credentials. |

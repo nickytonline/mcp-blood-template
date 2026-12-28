@@ -1,0 +1,197 @@
+namespace template
+
+priv struct OAuthConfig {
+    resource: str
+    issuer: str
+    introspection: str
+    client_id: str
+    client_secret: str
+    scope: str
+}
+
+priv fn required_setting(key: str) -> str needs { std.sys.Env } fails { InvalidConfig } {
+    let value = std.sys.Env.var(key) ?? ""
+    if value.trim().is_empty() { fail InvalidConfig { message: "Set $key for MCP_AUTH=oauth" } }
+    value
+}
+
+priv fn https_setting(key: str) -> str needs { std.sys.Env } fails { InvalidConfig } {
+    let value = required_setting(key)?
+    let bad = InvalidConfig { message: "Expected an HTTPS URL without credentials, query or fragment for $key" }
+    let url = http.parse_url(value) ?? fail bad
+    if !(url.scheme is .Https) || value.contains("@") || value.contains("?") ||
+       value.contains("#") || value.contains("\\") || value.contains("\"") { fail bad }
+    for i in 0..value.len() {
+        if value.byte(i) <= 32 || value.byte(i) >= 127 { fail bad }
+    }
+    value
+}
+
+priv fn load_oauth() -> Option<OAuthConfig> needs { std.sys.Env } fails { InvalidConfig } {
+    let mode = std.sys.Env.var("MCP_AUTH") ?? "public"
+    if mode == "public" { return .None }
+    if mode != "oauth" { fail InvalidConfig { message: "MCP_AUTH must be public or oauth" } }
+    let resource = https_setting("MCP_PUBLIC_URL")?
+    let url = http.parse_url(resource) ?? fail InvalidConfig { message: "Invalid MCP_PUBLIC_URL" }
+    if url.target != "/mcp" {
+        fail InvalidConfig { message: "MCP_PUBLIC_URL must have the exact path /mcp" }
+    }
+    let scope = std.sys.Env.var("OAUTH_SCOPE") ?? "mcp:access"
+    if scope.is_empty() || scope.contains("\"") || scope.contains("\\") {
+        fail InvalidConfig { message: "OAUTH_SCOPE must be one OAuth scope" }
+    }
+    for i in 0..scope.len() {
+        if scope.byte(i) < 33 || scope.byte(i) > 126 {
+            fail InvalidConfig { message: "OAUTH_SCOPE must be one OAuth scope" }
+        }
+    }
+    .Some(OAuthConfig {
+        resource, scope,
+        issuer: https_setting("OAUTH_ISSUER")?,
+        introspection: https_setting("OAUTH_INTROSPECTION_URL")?,
+        client_id: required_setting("OAUTH_CLIENT_ID")?,
+        client_secret: required_setting("OAUTH_CLIENT_SECRET")?,
+    })
+}
+
+@derive(std.Json)
+priv struct ResourceMetadata {
+    resource: str
+    authorization_servers: Vec<str>
+    scopes_supported: Vec<str>
+    bearer_methods_supported: Vec<str>
+}
+
+priv fn challenge(config: OAuthConfig, code: u16, reason: str) -> http.Answered {
+    let base = std.text.strip_suffix(config.resource, "/mcp") ?? ""
+    let value = "Bearer resource_metadata=\"$base/.well-known/oauth-protected-resource/mcp\", scope=\"${config.scope}\""
+    if !reason.is_empty() { value.push(", error=\"$reason\"") }
+    http.Answered { answer: http.Response.status(code)
+        .with_header("WWW-Authenticate", value).with_header("Cache-Control", "no-store") }
+}
+
+// RFC 7662 can return only active=false for inactive tokens.
+@derive(std.Json)
+priv struct TokenInfo {
+    active: bool
+    iss: Option<str>
+    sub: Option<str>
+    aud: Option<std.json.Value>
+    client_id: Option<str>
+    token_type: Option<str>
+    scope: Option<str>
+    exp: Option<i64>
+    nbf: Option<i64>
+    cnf: Option<std.json.Value>
+}
+
+priv fn audience_matches(audience: std.json.Value, resource: str) -> bool {
+    if audience.is_str() { return audience.as_str() == .Some(resource.clone()) }
+    if !audience.is_array() { return false }
+    let found = false
+    for i in 0..audience.len() {
+        let item = audience.at_view(i) ?? return false
+        let name = item.as_str() ?? return false
+        if name == resource { found = true }
+    }
+    found
+}
+
+priv fn check_access(config: OAuthConfig, info: TokenInfo, now: i64) -> Principal fails { http.Answered } {
+    let invalid = challenge(config, 401, "invalid_token")
+    if !info.active || info.cnf.is_some() || (info.exp ?? 0) <= now || (info.nbf ?? 0) > now ||
+       !std.text.eq_ignore_ascii_case(info.token_type ?? "", "Bearer") ||
+       (info.iss ?? "") != config.issuer || !audience_matches(info.aud ?? fail invalid, config.resource) {
+        fail invalid
+    }
+    let subject = info.sub ?? fail invalid
+    let client_id = info.client_id ?? fail invalid
+    if subject.is_empty() || client_id.is_empty() { fail invalid }
+    let scopes = info.scope ?? ""
+    for scope in scopes.split(" ") {
+        if scope == config.scope { return Principal { subject: subject.clone(), client_id: client_id.clone() } }
+    }
+    fail challenge(config, 403, "insufficient_scope")
+}
+
+priv fn unavailable() -> http.Answered {
+    http.Answered { answer: http.Response.status(503).with_header("Cache-Control", "no-store") }
+}
+
+// ClientFetch makes a single TLS request without redirects. Use only the
+// configured endpoint and the resource server's own client credentials.
+priv fn introspect(config: OAuthConfig, token: str) -> TokenInfo
+    needs { http.Client } fails { http.Answered } {
+    let credentials = ""
+    defer std.text.zeroize(mut credentials)
+    std.enc.push_percent(mut credentials, config.client_id, .Form)
+    credentials.push(":")
+    std.enc.push_percent(mut credentials, config.client_secret, .Form)
+    let basic = "Basic ${std.enc.base64_str(credentials, .Standard)}"
+    defer std.text.zeroize(mut basic)
+    let body = "token_type_hint=access_token&token="
+    defer std.text.zeroize(mut body)
+    std.enc.push_percent(mut body, token, .Form)
+    let request = http.ClientRequest.post(config.introspection)
+        .with_text_body(body)
+        .with_timeout(http.ClientTimeout { total_ms: 3_000 })
+        .with_max_response_bytes(65_536)
+        .with_options(http.RequestOptions { headers: [
+            ("Authorization", basic.clone()),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Accept", "application/json"),
+        ] }) ?? fail unavailable()
+    let response = http.Client.execute(request) ?? fail unavailable()
+    if response.status != 200 { fail unavailable() }
+    response.json<TokenInfo>() ?? fail unavailable()
+}
+
+// req.bearer() rejects whitespace and control bytes. RFC 6750 section 2.1
+// further restricts the alphabet and permits "=" only as trailing padding.
+priv fn valid_bearer(token: str) -> bool {
+    let padding = false
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if c == '=' {
+            if i == 0 { return false }
+            padding = true
+        } else if padding || !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+            c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~' || c == '+' || c == '/') {
+            return false
+        }
+    }
+    !token.is_empty()
+}
+
+priv fn duplicate_authorization(req: http.Request) -> bool {
+    let span = req.head.headers
+    let first = http.header_in(req.rx.view_of(), span, "Authorization") ?? return false
+    let next = first.off + first.len
+    let rest = std.bytes.Span { off: next, len: span.off + span.len - next }
+    (try http.header_in(req.rx.view_of(), rest, "Authorization")).is_ok()
+}
+
+priv layer OAuthAccess(config: OAuthConfig): Authorization needs { http.Client, std.sys.Clock } {
+    fn metadata() -> http.Response {
+        let doc = ResourceMetadata {
+            resource: config.resource.clone(),
+            authorization_servers: [config.issuer.clone()],
+            scopes_supported: [config.scope.clone()],
+            bearer_methods_supported: ["header"],
+        }
+        http.Response.ok(std.json.encode(doc)).with_content_type("application/json")
+            .with_header("Access-Control-Allow-Origin", "*")
+    }
+
+    fn authorize(req: http.Request) -> Principal fails { http.Answered } {
+        if req.query().len() != 0 || duplicate_authorization(req) {
+            fail challenge(config, 400, "invalid_request")
+        }
+        if req.header("Authorization").is_none() { fail challenge(config, 401, "") }
+        let token = req.bearer() ?? fail challenge(config, 400, "invalid_request")
+        defer std.text.zeroize(mut token)
+        if !valid_bearer(token) { fail challenge(config, 400, "invalid_request") }
+        let info = introspect(config, token)?
+        check_access(config, info, std.sys.Clock.wall().ns / 1_000_000_000)?
+    }
+}

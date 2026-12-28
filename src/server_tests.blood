@@ -32,7 +32,7 @@ test "HTTP routes health, modern calls and legacy sessions through the same serv
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
-        BundledResources(bundle), StderrLog(config), HttpApp(server)
+        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server)
     } {
         let health = http.call(.Get, "/health")
         assert health.status == 200 && health.body is .Text(body) && body == r#"{"status":"ok"}"#

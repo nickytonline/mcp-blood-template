@@ -15,6 +15,7 @@ import {
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 
+declare const WIDGET_ORIGIN: string;
 const EXTENSION_ID = 'io.modelcontextprotocol/ui';
 const HOST_INFO = { name: 'mcp-app-e2e-test-host', version: '1.0.0' };
 
@@ -151,7 +152,7 @@ async function main() {
   );
 
   if (params.has('public')) {
-    iframe.src = 'http://127.0.0.1:33111/widgets/echo.html';
+    iframe.src = WIDGET_ORIGIN + '/widgets/echo.html';
   } else {
     iframe.srcdoc = content.text;
   }

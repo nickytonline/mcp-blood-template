@@ -4,6 +4,7 @@ namespace template
 // never enter this table. Keep legacy sessions bounded even without DELETE.
 priv struct Legacy {
     id: str
+    owner: Principal = Principal {}
     last_used: u64
     session: mcp.Session
 }
@@ -11,10 +12,10 @@ priv struct Legacy {
 priv const IDLE_NS: u64 = 900_000_000_000
 priv const MAX_SESSIONS: u64 = 128
 
-priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64) -> Option<Legacy> {
+priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64, owner: Principal = Principal {}) -> Option<Legacy> {
     sessions.retain({ item => now - item.last_used < IDLE_NS })
     for i in 0..sessions.len() {
-        if sessions[i].id == id { return .Some(sessions.swap_remove(i) ?? return .None) }
+        if sessions[i].id == id && sessions[i].owner == owner { return .Some(sessions.swap_remove(i) ?? return .None) }
     }
     .None
 }
@@ -41,7 +42,7 @@ priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { 
     http.Response.text(status, move text).with_content_type("application/json")
 }
 
-priv layer HttpApp(server: Server): http.App needs { Resources, Log, std.sys.Clock, std.sys.Random } {
+priv layer HttpApp(server: Server): http.App needs { Authorization, Resources, Log, std.sys.Clock, std.sys.Random } {
     let sessions: std.sync.Shared<std.sync.Mutex<Vec<Legacy>>> = std.sync.Shared.new_mutex<Vec<Legacy>>([])
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -49,6 +50,9 @@ priv layer HttpApp(server: Server): http.App needs { Resources, Log, std.sys.Clo
         b.add(.Post, "/mcp", 1)?
         b.add(.Delete, "/mcp", 2)?
         b.add(.Get, "/widgets/{file}", 3)?
+        b.add(.Get, "/.well-known/oauth-protected-resource/mcp", 4)?
+        b.add(.Get, "/.well-known/oauth-protected-resource", 6)?
+        b.add(.Get, "/mcp", 5)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -73,8 +77,13 @@ priv layer HttpApp(server: Server): http.App needs { Resources, Log, std.sys.Clo
             }
             return http.Response.status(404)
         }
+        if req.route_id() == 4 || req.route_id() == 6 { return Authorization.metadata() }
         // Native clients send no Origin. No browser origins are trusted by default.
         if req.header("Origin").is_some() { return http.Response.status(403) }
+        let owner = Authorization.authorize(req) catch {
+            http.Answered { answer } => return answer,
+        }
+        if req.route_id() == 5 { return http.Response.status(405).with_header("Allow", "POST, DELETE") }
         let deleting = req.route_id() == 2
         if !deleting {
             let content_type = req.header("Content-Type") ?? ""
@@ -89,7 +98,7 @@ priv layer HttpApp(server: Server): http.App needs { Resources, Log, std.sys.Clo
         let now = std.sys.Clock.now()
         if req.header("Mcp-Session-Id") is .Some(id) {
             let entry = std.sync.Shared.with_mutex(sessions, { mut items =>
-                take_session(mut items, id, now)
+                take_session(mut items, id, now, owner)
             }) ?? return http.Response.status(404)
             if deleting { return http.Response.no_content() }
             let answer = exchange(mut entry.session, req.body_bytes())
@@ -102,7 +111,7 @@ priv layer HttpApp(server: Server): http.App needs { Resources, Log, std.sys.Clo
         let answer = exchange(mut session, req.body_bytes())
         if session.phase() is .Initializing {
             let id = std.enc.hex_str(std.sys.Random.bytes(24) ?? return http.Response.status(500))
-            let entry = Legacy { id: id.clone(), last_used: now, session }
+            let entry = Legacy { id: id.clone(), owner, last_used: now, session }
             let stored = std.sync.Shared.with_mutex(sessions, { mut items =>
                 items.retain({ item => now - item.last_used < IDLE_NS })
                 if items.len() >= MAX_SESSIONS { return false }

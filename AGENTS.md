@@ -26,11 +26,20 @@ npm --prefix widgets test
 
 Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health`, read the packaged skill and compare `/widgets/echo.html` to `widgets/dist/echo.html`, then run `docker compose down`.
 
+For HTTP access, discovery or widget changes, run the [OAuth demo](docs/OAUTH.md) as well.
+
+```sh
+sh scripts/oauth-demo.sh up
+sh scripts/oauth-demo.sh test
+sh scripts/oauth-demo.sh down
+```
+
 ## Design
 
 - `src/main.blood` provides `std.sys.Host` at the root. Keep dependencies explicit with `needs` and expected errors in `fails`. Tests should provide memory, fixed or capture layers whenever possible.
 - `src/config.blood` validates environment and flags. Change identity defaults here and in `package.blood` together. Update the README for every variable.
 - `src/server.blood` owns `register_server`, `new_session` and `dispatch`. Every transport and test uses this registration path. Let `mcp.Session` handle negotiation, framing at the JSON-RPC layer, validation and response envelopes.
+- `src/authorization.blood` defines the HTTP access policy. Compose a layer at startup, keep `/health`, widget GETs and OAuth discovery public, and authorize before reading or mutating MCP sessions. Test with `http.Client.Stub`. Never log tokens, login URLs, introspection replies or secrets.
 - `src/http.blood` owns `http.App`, HTTP statuses and graceful shutdown. Only 2025 initialization creates a stored session. Never attach business state to a 2026 request. Use explicit handles if a workflow needs continuity.
 - `src/tools.blood` owns tool definitions and handlers. Follow [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md). Return `mcp.Tool.Result.structured` on success and `mcp.Tool.Result.error` on genuine execution failures.
 - `src/skills.blood` owns the startup snapshot, manifest generation and URI lookup. Document changes in [the skill guide](docs/AGENT_SKILLS.md). Keep `.agents/skills/` separate from published `skills/`.

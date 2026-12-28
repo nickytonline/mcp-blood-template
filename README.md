@@ -2,7 +2,7 @@
 
 Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs, bundled Agent Skills and [MCP Apps](#mcp-apps).
 
-> Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The HTTP server has no authentication or TLS and binds to loopback by default.
+> Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
 ## Run locally
 
@@ -61,9 +61,23 @@ Call `echo` from an [MCP Apps host](https://modelcontextprotocol.io/extensions/a
 | `resources/read` | `ui://echo` returns the HTML as `text/html;profile=mcp-app` on HTTP and stdio. |
 | [GET /widgets/echo.html](http://127.0.0.1:3000/widgets/echo.html) | The identical public HTML over HTTP. A standalone browser tab has no MCP host connection. |
 
-**Access is open by default.** The server listens on loopback and requires no login. If you add OAuth later, protect `/mcp` and keep `GET /widgets/…` anonymously readable. The iframe gets tool data from the host. The public HTML never includes a result or token. See [MCP Apps and public hosting](docs/MCP_APPS.md) for Inspector commands, the routing model and how to [add a widget](.agents/skills/add-widget/SKILL.md).
+**Access is open by default.** The server listens on loopback and requires no login. With OAuth enabled, `/mcp` requires a valid access token and `GET /widgets/…` stays anonymously readable. The iframe gets tool data from the host. The public HTML never includes a result or token. See [MCP Apps and public hosting](docs/MCP_APPS.md) for Inspector commands, the routing model and how to [add a widget](.agents/skills/add-widget/SKILL.md).
 
-### Local stdio clients
+## Optional OAuth
+
+Run a separate local HTTPS stack with Docker Compose and OpenSSL 3+. This includes the Blood server, Keycloak with a pre-registered Inspector client, and TLS termination. You do not need an external account or an existing identity provider.
+
+```sh
+sh scripts/oauth-demo.sh up
+curl --cacert .oauth/ca.pem -i -X POST https://localhost:3200/mcp
+curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/echo.html
+```
+
+Expect a `401` challenge with `resource_metadata` on the first request and a public `200` on the second. See [the OAuth guide](docs/OAUTH.md) for sign-in with MCP Inspector, automated browser checks and connecting an existing issuer. Run `sh scripts/oauth-demo.sh down` to stop the demo.
+
+`MCP_AUTH=oauth` selects a Blood authorization layer for HTTP. It validates bearer tokens via authenticated introspection before MCP dispatch. The original `blood run` and `docker compose up` paths stay open. Stdio runs locally without the HTTP authorization flow.
+
+## Local stdio clients
 
 ```sh
 blood build -o server
@@ -109,7 +123,7 @@ The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inact
 
 Both tools publish object input/output schemas and the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
 
-Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
+Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
 
 ### Gaps in Blood 0.0.25
 
@@ -129,6 +143,12 @@ See [reproducers and feature requests](docs/UPSTREAM.md) before [filing an issue
 | `SERVER_VERSION` | `0.1.0` | MCP implementation version. |
 | `LOG_LEVEL` | `info` | Minimum stderr severity, one of `debug`, `info`, `warn` or `error`. |
 | `WIDGETS_DIR` | `widgets/dist`, then `widgets/static` per tool | Set an explicit directory for standalone HTML, or an empty string to disable widgets. Files are public. Restart after changing them. |
+| `MCP_AUTH` | `public` | HTTP only. Set `oauth` to enable bearer authorization. |
+| `MCP_PUBLIC_URL` | unset | Canonical HTTPS resource ending in `/mcp`. Required for OAuth. |
+| `OAUTH_ISSUER` | unset | Exact HTTPS authorization server issuer. Required for OAuth. |
+| `OAUTH_INTROSPECTION_URL` | unset | Trusted HTTPS RFC 7662 endpoint. Required for OAuth. |
+| `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` | unset | Resource server credentials for introspection. Required for OAuth. |
+| `OAUTH_SCOPE` | `mcp:access` | One required scope for all MCP operations. |
 | `SKILLS_DIR` | `skills` | Trusted directory read at startup, relative to the process working directory unless absolute. |
 
 Startup validates the configuration. Tool logs include `toolName` and a process-local `requestId`. They omit arguments and results. The SDK exposes an opaque call handle, so log IDs are independent of JSON-RPC IDs.
@@ -157,6 +177,7 @@ npm --prefix widgets test
 | [src/main.blood](src/main.blood) | Provide host effects, load configuration and select a transport. |
 | [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config`, dispatch events and serve stdio. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
+| [src/authorization.blood](src/authorization.blood) and [src/oauth.blood](src/oauth.blood) | Select public access or validate OAuth at the HTTP boundary. |
 | [src/tools.blood](src/tools.blood) | Declare schemas, decode typed arguments, execute tools and translate failures. |
 | [src/skills.blood](src/skills.blood) | Load YAML and files, build manifests and provide the `Resources` service. |
 | [src/apps.blood](src/apps.blood) | Load registered tools’ HTML from disk and attach `ui://` links. |

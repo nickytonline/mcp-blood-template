@@ -1,0 +1,124 @@
+namespace template
+
+priv fn test_oauth() -> OAuthConfig {
+    OAuthConfig {
+        resource: "https://api.example.test/mcp",
+        issuer: "https://accounts.example.test",
+        introspection: "https://accounts.example.test/introspect",
+        client_id: "api", client_secret: "example", scope: "mcp:access",
+    }
+}
+
+test "OAuth is opt in and incomplete, insecure or ambiguous settings stop startup" {
+    provide { std.sys.Env.Test } {
+        assert load_oauth()?.is_none()
+        std.sys.Env.Test.set("MCP_AUTH", "typo")
+        assert (try load_oauth()).is_err()
+        std.sys.Env.Test.set("MCP_AUTH", "oauth")
+        assert (try load_oauth()).is_err()
+        let config = test_oauth()
+        std.sys.Env.Test.set("MCP_PUBLIC_URL", config.resource)
+        std.sys.Env.Test.set("OAUTH_ISSUER", config.issuer)
+        std.sys.Env.Test.set("OAUTH_INTROSPECTION_URL", config.introspection)
+        std.sys.Env.Test.set("OAUTH_CLIENT_ID", config.client_id)
+        assert (try load_oauth()).is_err()
+        std.sys.Env.Test.set("OAUTH_CLIENT_SECRET", config.client_secret)
+        assert load_oauth()?.is_some()
+        for value in ["http://issuer.test", "https://a@b.test", "https://a.test/#secret", "https://a.test/?x"] {
+            std.sys.Env.Test.set("OAUTH_ISSUER", value)
+            assert (try load_oauth()).is_err()
+        }
+        std.sys.Env.Test.set("OAUTH_ISSUER", config.issuer)
+        std.sys.Env.Test.set("OAUTH_SCOPE", "wrong\r\nX: value")
+        assert (try load_oauth()).is_err()
+    }
+}
+
+priv fn token_status(raw: str) -> u16 fails { std.json.Bad } {
+    let info = std.json.decode<TokenInfo>(raw)?
+    let _ = check_access(test_oauth(), info, 100) catch {
+        http.Answered { answer } => return answer.status,
+    }
+    200
+}
+
+test "access requires an active bearer token bound to issuer, audience, client, time and exact scope" {
+    let prefix = r#"{"active":true,"iss":"https://accounts.example.test","token_type":"Bearer","sub":"user","client_id":"desktop","#
+    let audience = r#""aud":"https://api.example.test/mcp","#
+    let good = r#""exp":101,"scope":"openid mcp:access"}"#
+    assert token_status("$prefix$audience$good")? == 200
+    assert token_status("$prefix\"aud\":[\"other\",\"https://api.example.test/mcp\"],$good")? == 200
+    assert token_status(r#"{"active":false}"#)? == 401
+    assert token_status("$prefix$good")? == 401
+    assert token_status("$prefix\"aud\":\"other\",$good")? == 401
+    assert token_status("$prefix$audience\"nbf\":101,$good")? == 401
+    assert token_status("$prefix$audience\"exp\":100,\"scope\":\"mcp:access\"}")? == 401
+    assert token_status("$prefix$audience\"exp\":101,\"scope\":\"mcp:access:all\"}")? == 403
+    assert token_status("$prefix$audience\"cnf\":{},$good")? == 401
+    let info = std.json.decode<TokenInfo>("$prefix$audience$good")?
+    info.iss = .Some("https://different.example.test")
+    assert (try check_access(test_oauth(), info, 100)).is_err()
+    info.iss = .Some("https://accounts.example.test")
+    info.token_type = .Some("Refresh")
+    assert (try check_access(test_oauth(), info, 100)).is_err()
+}
+
+test "OAuth challenges every method, uses single-hop introspection and isolates legacy sessions" {
+    let config = Config {}
+    let bundle = Bundle {}
+    let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
+    let oauth = test_oauth()
+    provide {
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
+        BundledResources(bundle), StderrLog(config), http.Client.Stub(.empty()),
+        OAuthAccess(oauth), HttpApp(server)
+    } {
+        assert http.call(.Get, "/health").status == 200
+        assert http.call(.Get, "/.well-known/oauth-protected-resource/mcp").status == 200
+        let missing = http.call(.Post, "/mcp", "Host: attacker.test\r\n", INIT)
+        assert missing.status == 401
+        let header = missing.header("WWW-Authenticate") ?? ""
+        assert header.contains("https://api.example.test/.well-known/oauth-protected-resource/mcp")
+        assert !header.contains("attacker.test") && !header.contains("error=")
+        assert http.call(.Get, "/mcp").status == 401
+        assert http.call(.Delete, "/mcp").status == 401
+        assert http.call(.Post, "/mcp?access_token=ignored", JSON_HEADERS, INIT).status == 400
+        let auth = "Authorization: Bearer test+data/==\r\n"
+        assert http.call(.Post, "/mcp", "$auth$auth$JSON_HEADERS", INIT).status == 400
+        for token in ["=abc", "a=b", "abc,def", "a b"] {
+            assert http.call(.Post, "/mcp", "Authorization: Bearer $token\r\n", INIT).status == 400
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let headers = "$auth$JSON_HEADERS"
+        http.ClientStubCtrl.on_post("/introspect", 302, "redirect")
+        assert http.call(.Post, "/mcp", headers, INIT).status == 503
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/introspect", 200, r#"{"active":false}"#)
+        let denied = http.call(.Post, "/mcp", headers, INIT)
+        assert denied.status == 401 && (denied.header("WWW-Authenticate") ?? "").contains("invalid_token")
+        let prefix = r#"{"active":true,"iss":"https://accounts.example.test","aud":"https://api.example.test/mcp","exp":4000000000,"token_type":"Bearer","client_id":"desktop","#
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/introspect", 200, "$prefix\"sub\":\"owner\",\"scope\":\"other\"}")
+        let scope = http.call(.Post, "/mcp", headers, INIT)
+        assert scope.status == 403 && (scope.header("WWW-Authenticate") ?? "").contains("insufficient_scope")
+        let owner = "$prefix\"sub\":\"owner\",\"scope\":\"mcp:access\"}"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/introspect", 200, owner)
+        let init = http.call(.Post, "/mcp", headers, INIT)
+        assert init.status == 200
+        let id = init.header("Mcp-Session-Id") ?? ""
+        let session = "Mcp-Session-Id: $id\r\n"
+        assert http.call(.Post, "/mcp", "$session$JSON_HEADERS", READY).status == 401
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/introspect", 200, "$prefix\"sub\":\"other\",\"scope\":\"mcp:access\"}")
+        assert http.call(.Delete, "/mcp", "$session$auth").status == 404
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/introspect", 200, owner)
+        assert http.call(.Post, "/mcp", "$session$headers", READY).status == 202
+        assert http.call(.Delete, "/mcp", "$session$auth").status == 204
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url == oauth.introspection
+        assert sent[0].body is .Text { data } && data == "token_type_hint=access_token&token=test%2Bdata%2F%3D%3D"
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("test+data")
+    }
+}

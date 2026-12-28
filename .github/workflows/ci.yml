@@ -36,4 +36,11 @@ jobs:
       - run: npm --prefix widgets run check
       - run: widgets/node_modules/.bin/playwright install --with-deps --only-shell chromium
       - run: npm --prefix widgets test
+      - name: Start the local OAuth stack
+        run: sh scripts/oauth-demo.sh up
+      - name: Test OAuth and sandboxed MCP Apps over HTTPS
+        run: sh scripts/oauth-demo.sh test
+      - name: Stop the local OAuth stack
+        if: always() && hashFiles('.env.oauth') != ''
+        run: sh scripts/oauth-demo.sh down
       - run: git diff --exit-code -- package.lock widgets/package-lock.json

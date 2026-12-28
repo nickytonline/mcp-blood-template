@@ -2,8 +2,9 @@ import { test, expect, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { login, oauth, server } from "./oauth";
 
-const server = "http://127.0.0.1:33111";
+let accessToken: string;
 const host = createServer((_, response) => {
   response.setHeader("Content-Type", "text/html");
   response.end('<main id="app-root"></main>');
@@ -11,9 +12,15 @@ const host = createServer((_, response) => {
 let origin: string;
 let script: string;
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ browser }) => {
+  if (oauth) {
+    const page = await browser.newPage();
+    accessToken = (await login(page)).access_token;
+    await page.close();
+  }
   const result = await build({
     entryPoints: ["tests/host.ts"], bundle: true, platform: "browser", write: false,
+    define: { WIDGET_ORIGIN: JSON.stringify(server) },
   });
   script = result.outputFiles[0].text;
   host.listen(0, "127.0.0.1");
@@ -33,6 +40,7 @@ async function openHost(page: Page, query = "") {
     const headers = Object.fromEntries(Object.entries(request.headers()).filter(
       ([name]) => name.startsWith("mcp-") || ["accept", "content-type"].includes(name)
     ));
+    if (oauth) headers.authorization = "Bearer " + accessToken;
     const response = await page.request.fetch(server + "/mcp", {
       method: request.method(), headers, data: request.postDataBuffer() ?? undefined,
     });
@@ -81,6 +89,9 @@ test("public iframe loads across origins without credentials and handles denial"
   const headers = await document.request().allHeaders();
   expect(headers.authorization).toBeUndefined();
   expect(headers.cookie).toBeUndefined();
+  await frame.getByLabel("Message", { exact: true }).fill("From a public widget");
+  await frame.getByText("Run echo").click();
+  await expect(frame.locator("output")).toHaveText("From a public widget");
   await frame.getByText("Send to chat").click();
   await expect(frame.getByText("The host declined the message.")).toBeVisible();
   expect(await frame.locator("html").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);

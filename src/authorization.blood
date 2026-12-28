@@ -1,0 +1,19 @@
+namespace template
+
+// HTTP authentication stays outside MCP. Only the verified identity is
+// retained for a legacy session, never credentials or the access token.
+@derive(Eq)
+priv struct Principal {
+    subject: str = ""
+    client_id: str = ""
+}
+
+priv service Authorization {
+    fn metadata() -> http.Response
+    fn authorize(req: http.Request) -> Principal fails { http.Answered }
+}
+
+priv layer PublicAccess: Authorization {
+    fn metadata() -> http.Response { http.Response.status(404) }
+    fn authorize(_req: http.Request) -> Principal fails { http.Answered } { Principal {} }
+}
