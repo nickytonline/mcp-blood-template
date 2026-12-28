@@ -8,7 +8,7 @@ The bundled demo, **Blood Lab**, runs fictional tests. Check the server’s puls
 
 [Watch Blood Lab in OpenCode (1:42)][blood-lab-demo]
 
-[blood-lab-demo]: https://v19--blood-type-mcp.netlify.app/
+[blood-lab-demo]: https://youtu.be/c_mwcialjyk
 
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
