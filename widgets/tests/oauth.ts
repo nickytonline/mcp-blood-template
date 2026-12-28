@@ -8,12 +8,14 @@ import { expect, type Page } from "@playwright/test";
 export const oauth = process.env.TEST_OAUTH === "1";
 export const server = oauth ? "https://localhost:3200" : "http://127.0.0.1:33111";
 const resource = server + "/mcp";
-const issuer = "https://localhost:8443/realms/mcp";
-const clientId = "blood-inspector";
-const redirect = "http://127.0.0.1:6276/oauth/callback";
+export const issuer = "https://localhost:8443/realms/mcp";
+export const cimd = oauth && process.env.TEST_CIMD !== "0";
+export const documentUrl = "https://localhost:9443/inspector.json";
+export const clientId = cimd ? documentUrl : "blood-inspector";
+export const redirect = "http://127.0.0.1:6276/oauth/callback";
 const scope = "mcp:access";
 
-export async function login(page: Page, target = resource) {
+export async function login(page: Page, target = resource, id = clientId) {
   const challenge = await fetch(resource, { method: "POST" });
   expect(challenge.status).toBe(401);
   const header = challenge.headers.get("www-authenticate")!;
@@ -26,6 +28,8 @@ export async function login(page: Page, target = resource) {
   expect(doc.scopes_supported).toEqual([scope]);
   const discovery = await (await fetch(issuer + "/.well-known/openid-configuration")).json();
   expect(discovery.issuer).toBe(issuer);
+  expect(discovery.client_id_metadata_document_supported ?? false).toBe(cimd);
+  expect(discovery.registration_endpoint).toBeUndefined();
   expect(discovery.code_challenge_methods_supported).toContain("S256");
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
@@ -33,7 +37,7 @@ export async function login(page: Page, target = resource) {
   const url = new URL(discovery.authorization_endpoint);
   expect(url.origin).toBe(new URL(issuer).origin);
   url.search = new URLSearchParams({
-    redirect_uri: redirect, response_type: "code", state, client_id: clientId, scope, resource: target,
+    redirect_uri: redirect, response_type: "code", state, client_id: id, scope, resource: target,
     code_challenge: challengeHash, code_challenge_method: "S256",
   }).toString();
   const isCallback = (url: URL) => url.origin + url.pathname === redirect;
@@ -67,7 +71,7 @@ export async function login(page: Page, target = resource) {
     expect(endpoint.origin).toBe(new URL(issuer).origin);
     const res = await fetch(endpoint, {
       method: "POST", redirect: "error",
-      body: new URLSearchParams({ ...fields, client_id: clientId, resource: target }),
+      body: new URLSearchParams({ ...fields, client_id: id, resource: target }),
     });
     const tokens = await res.json();
     if (res.status === 400 && tokens.error === "invalid_target") throw new Error("invalid_target");
@@ -87,7 +91,7 @@ export async function login(page: Page, target = resource) {
       const endpoint = new URL(discovery.revocation_endpoint);
       expect(endpoint.origin).toBe(new URL(issuer).origin);
       const res = await fetch(endpoint, {
-        method: "POST", redirect: "error", body: new URLSearchParams({ client_id: clientId, token }),
+        method: "POST", redirect: "error", body: new URLSearchParams({ client_id: id, token }),
       });
       expect(res.status).toBe(200);
     },

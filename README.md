@@ -65,7 +65,9 @@ Call `echo` from an [MCP Apps host](https://modelcontextprotocol.io/extensions/a
 
 ## Optional OAuth
 
-Run a separate local HTTPS stack with Docker Compose and OpenSSL 3+. This includes the Blood server, Keycloak with a pre-registered Inspector client, and TLS termination. You do not need an external account or an existing identity provider.
+OAuth is optional. **Client ID Metadata Documents (CIMD) are enabled by default in the OAuth demo.** Inspector uses a public HTTPS URL as its client ID. Keycloak reads the document and checks the callback. The demo also accepts a pre-registered client and exposes no Dynamic Client Registration (DCR) endpoint.
+
+Use Docker Compose, OpenSSL 3+ and Python 3 for the local HTTPS demo.
 
 ```sh
 sh scripts/oauth-demo.sh up
@@ -73,7 +75,7 @@ curl --cacert .oauth/ca.pem -i -X POST https://localhost:3200/mcp
 curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/echo.html
 ```
 
-Expect a `401` challenge with `resource_metadata` on the first request and a public `200` on the second. See [the OAuth guide](docs/OAUTH.md) for sign-in with MCP Inspector, automated browser checks and connecting an existing issuer. Run `sh scripts/oauth-demo.sh down` to stop the demo.
+Expect a `401` challenge with `resource_metadata` on the first request and a public `200` on the second. See [the OAuth guide](docs/OAUTH.md) for Inspector, browser checks and external issuers. Stop the stack with `sh scripts/oauth-demo.sh down`. Start with `MCP_CIMD=0 sh scripts/oauth-demo.sh up` for pre-registration only. This switch configures the local issuer. An external issuer controls its own client policy.
 
 `MCP_AUTH=oauth` selects a Blood authorization layer for HTTP. It validates bearer tokens via authenticated introspection before MCP dispatch. The original `blood run` and `docker compose up` paths stay open. Stdio runs locally without the HTTP authorization flow.
 
@@ -163,7 +165,13 @@ blood build -o server
 python3 tests/e2e.py
 ```
 
-The Blood tests use in-memory host layers, the HTTP router and the stdio runner. The Python standard-library suite launches the native binary on loopback, checks both protocol eras, verifies the bundled bytes independently, feeds stdin and exercises graceful shutdown. CI also tests the interactive iframe with Chromium and the official AppBridge. With the native server built, run
+| Tests | What they check |
+| --- | --- |
+| [Blood](src/server_tests.blood) | Built-in `test` blocks and `assert` exercise the router, MCP sessions, stdio, skills, configuration, widgets and authorization with test effect layers. |
+| [Python standard library](tests/e2e.py) | An independent client starts the binary, checks both protocol eras over real sockets and pipes, verifies skill bytes and digests, then checks shutdown. |
+| [TypeScript and Playwright](widgets/tests) | Chromium runs the interactive iframe with the official AppBridge. CI repeats the [OAuth tests](docs/OAUTH.md#automated-checks) with CIMD enabled and disabled. |
+
+Build the native server before running the browser suite.
 
 ```sh
 npm --prefix widgets ci --ignore-scripts
@@ -178,6 +186,7 @@ npm --prefix widgets test
 | [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config`, dispatch events and serve stdio. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
 | [src/authorization.blood](src/authorization.blood) and [src/oauth.blood](src/oauth.blood) | Select public access or validate OAuth at the HTTP boundary. |
+| [oauth/cimd/](oauth/cimd/) | Compose the local client document and issuer policy for the OAuth demo. |
 | [src/tools.blood](src/tools.blood) | Declare schemas, decode typed arguments, execute tools and translate failures. |
 | [src/skills.blood](src/skills.blood) | Load YAML and files, build manifests and provide the `Resources` service. |
 | [src/apps.blood](src/apps.blood) | Load registered tools’ HTML from disk and attach `ui://` links. |

@@ -1,0 +1,13 @@
+# Applied over docker-compose.oauth.yml by scripts/oauth-demo.sh.
+services:
+  edge:
+    ports:
+      - "127.0.0.1:9443:9443"
+    volumes:
+      - ./oauth/cimd/nginx.conf:/etc/nginx/cimd/inspector.conf:ro
+      - ./oauth/cimd/inspector.json:/srv/cimd/inspector.json:ro
+  keycloak:
+    command: ["start-dev", "--import-realm", "--features=cimd,resource-indicators"]
+    volumes:
+      - ./.oauth/ca.pem:/opt/keycloak/conf/truststores/demo-ca.pem:ro
+      - ./.oauth/cimd-realm.json:/opt/keycloak/data/import/mcp-realm.json:ro

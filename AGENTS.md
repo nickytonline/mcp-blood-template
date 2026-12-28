@@ -34,6 +34,8 @@ sh scripts/oauth-demo.sh test
 sh scripts/oauth-demo.sh down
 ```
 
+Repeat those commands with `MCP_CIMD=0` when changing the issuer, client policy or login tests. The demo defaults to CIMD. Keep the [issuer policy](oauth/cimd/policy.json) and [client document](oauth/cimd/inspector.json) separate from the Blood resource server. Leave dynamic registration disabled.
+
 ## Design
 
 - `src/main.blood` provides `std.sys.Host` at the root. Keep dependencies explicit with `needs` and expected errors in `fails`. Tests should provide memory, fixed or capture layers whenever possible.

@@ -1,0 +1,61 @@
+{
+  "clientProfiles": {
+    "profiles": [
+      {
+        "name": "cimd",
+        "executors": [
+          {
+            "executor": "client-id-metadata-document",
+            "configuration": {
+              "cimd-allow-http-scheme": false,
+              "cimd-allow-permitted-domains": ["localhost", "127.0.0.1"],
+              "cimd-restrict-same-domain": false,
+              "cimd-required-properties": ["client_id", "client_name", "redirect_uris"],
+              "cimd-resource-indicator-allow-list": ["https://localhost:3200/mcp"],
+              "only-allow-confidential-client": false,
+              "accept-public-client-with-confidential-client-only-grant": false
+            }
+          }
+        ]
+      },
+      {
+        "name": "require-pkce",
+        "executors": [
+          {
+            "executor": "pkce-enforcer",
+            "configuration": { "auto-configure": true }
+          }
+        ]
+      }
+    ]
+  },
+  "clientPolicies": {
+    "policies": [
+      {
+        "name": "trusted-client-documents",
+        "enabled": true,
+        "conditions": [
+          {
+            "condition": "client-id-uri",
+            "configuration": {
+              "client-id-uri-scheme": ["https"],
+              "client-id-uri-allow-permitted-domains": ["localhost"]
+            }
+          }
+        ],
+        "profiles": ["cimd"]
+      },
+      {
+        "name": "public-client-pkce",
+        "enabled": true,
+        "conditions": [
+          {
+            "condition": "client-access-type",
+            "configuration": { "type": ["public"] }
+          }
+        ],
+        "profiles": ["require-pkce"]
+      }
+    ]
+  }
+}

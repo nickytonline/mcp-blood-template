@@ -4,7 +4,7 @@ The Blood binary can serve either public HTTP or a protected OAuth resource. Cho
 
 ## Try the complete flow locally
 
-From the repository root, use Docker Compose v2, OpenSSL 3+ and a POSIX shell.
+Use Docker Compose v2, OpenSSL 3+, Python 3 and a POSIX shell from the repository root. The launcher uses Python to combine two JSON files before Keycloak starts. The Blood server runs independently.
 
 ```sh
 sh scripts/oauth-demo.sh up
@@ -13,18 +13,39 @@ curl --cacert .oauth/ca.pem -fsS https://localhost:3200/.well-known/oauth-protec
 curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/echo.html
 ```
 
-Expect a Bearer challenge, a resource metadata document, then public HTML. [The standalone Compose file](../docker-compose.oauth.yml) starts Blood, Keycloak and a TLS proxy. It publishes only two loopback listeners. Blood and Keycloak share the proxy's network namespace and bind their internal HTTP sockets to loopback.
+Expect a Bearer challenge, a resource metadata document, then public HTML. The launcher starts [Blood, Keycloak and a TLS proxy](../docker-compose.oauth.yml) with the [CIMD module](../oauth/cimd/compose.yml) enabled. All three HTTPS listeners bind to loopback. Blood and Keycloak share the proxy's network namespace and bind their internal HTTP sockets to loopback.
 
 | Setting | Local demo |
 | --- | --- |
 | MCP resource and audience | `https://localhost:3200/mcp` |
 | Authorization server issuer | `https://localhost:8443/realms/mcp` |
-| Public Inspector client ID | `blood-inspector` |
+| Inspector client ID and public document | `https://localhost:9443/inspector.json` |
+| Pre-registered fallback ID | `blood-inspector` |
 | Registered loopback callback | `http://127.0.0.1:6276/oauth/callback` |
 | Required scope | `mcp:access` |
 | Username | `demo` |
 
 The launcher generates a private `.env.oauth` file with random development credentials. It also creates a local CA and a short-lived localhost certificate under `.oauth/`. Git and the Docker build context exclude both. Keep them private. The demo never installs a root in your operating system or browser.
+
+### Which client policy should I use?
+
+The public template starts without OAuth. When you run the OAuth demo, [Client ID Metadata Documents](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) are on by default. This lets a client identify itself by a URL without setting up an individual client record in advance.
+
+1. The issuer advertises `client_id_metadata_document_supported: true` in its OAuth and OpenID Connect discovery documents.
+2. Inspector sends the HTTPS URL as `client_id`. The [client document](../oauth/cimd/inspector.json) lives on its own origin. It contains the client name, exact ID, loopback callback, flows and scopes. It is public and cacheable for five minutes. Never put secrets there.
+3. Keycloak fetches the document over TLS, checks the exact client ID and redirect, and applies the [issuer policy](../oauth/cimd/policy.json). The demo permits HTTPS client IDs on `localhost`, the Inspector callback on `127.0.0.1` and one MCP resource. It requires S256 PKCE. The client ID URL identifies a public client and grants no resource access on its own.
+4. Blood verifies the resulting access token on each MCP request. It never fetches a client URL. Public widget HTML remains separate from authenticated MCP data.
+
+The pre-registered `blood-inspector` client works in either mode. To run only that client, stop the current stack and use the same setting for startup and tests.
+
+```sh
+sh scripts/oauth-demo.sh down
+MCP_CIMD=0 sh scripts/oauth-demo.sh up
+MCP_CIMD=0 sh scripts/oauth-demo.sh test
+MCP_CIMD=0 sh scripts/oauth-demo.sh down
+```
+
+With CIMD off, port 9443 stays closed and Keycloak rejects the URL client ID. Both modes omit `registration_endpoint` from discovery and block Keycloak’s client registration routes at the proxy. Neither uses Dynamic Client Registration (DCR).
 
 ### MCP Inspector
 
@@ -34,11 +55,12 @@ Use Node 24+ and an available port 6276. In a trusted terminal, read the generat
 NODE_EXTRA_CA_CERTS="$PWD/.oauth/ca.pem" \
   npx -y @modelcontextprotocol/inspector@2.21.0 --cli \
   --transport http --server-url https://localhost:3200/mcp \
-  --client-id blood-inspector --protocol-era modern --advertise-apps \
+  --client-metadata-url https://localhost:9443/inspector.json \
+  --protocol-era modern --advertise-apps \
   --method tools/call --tool-name echo --app-info
 ```
 
-Sign in as `demo`, review the permissions and approve. Inspector requests `offline_access` in addition to `mcp:access`. The demo grants that optional scope only to its configured test user and client. Inspect the app result for `ui://echo` and `text/html;profile=mcp-app`. Repeat with `legacy` for the 2025 handshake. To execute a call, replace `--app-info` with `--tool-args-json '{"message":"hello"}'`. To fetch the view, use `--method resources/read --uri ui://echo` instead of the last line. Inspector may persist test credentials. Use an isolated Inspector profile when appropriate.
+For pre-registration, replace `--client-metadata-url https://localhost:9443/inspector.json` with `--client-id blood-inspector`. Sign in as `demo` and review any requested permissions before approving. Inspector requests `offline_access` in addition to `mcp:access`. The demo user has the corresponding role. Inspect the app result for `ui://echo` and `text/html;profile=mcp-app`. Repeat with `legacy` for the 2025 handshake. To execute a call, replace `--app-info` with `--tool-args-json '{"message":"hello"}'`. To fetch the view, use `--method resources/read --uri ui://echo` instead of the last line. Inspector may persist test credentials. Use an isolated Inspector profile when appropriate.
 
 ### Automated checks
 
@@ -51,13 +73,15 @@ sh scripts/oauth-demo.sh test
 sh scripts/oauth-demo.sh down
 ```
 
-The browser suite signs in through Keycloak and follows the registered loopback callback. It checks discovery, missing PKCE, an invalid resource, token refresh and revocation. It exercises both the MCP resource and the public URL in sandboxed iframes. The host attaches the access token only to MCP traffic. The public iframe request has no authorization header or cookie, and its tool call goes back through the host. Blood unit tests exercise inactive, expired, premature, mis-scoped and wrongly targeted tokens, ambiguous headers, unavailable introspection and session isolation.
+The browser suite signs in through Keycloak and follows the registered loopback callback. It checks discovery, missing PKCE, an invalid resource, token refresh and revocation. The default run also checks that a client ID mismatch and an unlisted callback fail before login. It exercises both the MCP resource and the public URL in sandboxed iframes. The host attaches the access token only to MCP traffic. The public iframe request has no authorization header or cookie, and its tool call goes back through the host. Blood unit tests exercise inactive, expired, premature, mis-scoped and wrongly targeted tokens, ambiguous headers, unavailable introspection and session isolation.
 
 `down` removes the demo containers and their disposable realm state. It keeps the ignored local credentials and certificates for the next run. After changing the [realm import](../oauth/mcp-realm.json), use `down` then `up` so Keycloak imports the new configuration. The launcher renews expiring certificates on startup.
 
 ## Use an existing authorization server
 
-Only the local example depends on Keycloak. Configure an OAuth 2.1 authorization server with HTTPS discovery, a public client using authorization code with S256 PKCE, an exact redirect URI and an audience matching the public MCP URL. Register the Blood resource server separately for authenticated token introspection. Supply the following variables to the Blood process through the deployment environment. Store the secret in your secret manager.
+Only the local example depends on Keycloak. `MCP_CIMD` is a demo launcher setting. For an external issuer, enable CIMD there and publish the document on a client-controlled HTTPS origin. Follow the [MCP guidance for client metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations). The local trust root, loopback allowlist and callback are specific to this demo. Restrict outbound fetches and redirects, reject private network destinations, limit response size and time, and validate all metadata before use.
+
+Configure an OAuth 2.1 authorization server with HTTPS discovery, a public client using authorization code with S256 PKCE, an exact redirect URI and an audience matching the public MCP URL. Register the Blood resource server separately for authenticated token introspection. Supply the following variables to the Blood process through the deployment environment. Store the secret in your secret manager.
 
 ```sh
 export MCP_AUTH=oauth
@@ -93,6 +117,6 @@ Every request, including initialized notifications and session deletion, goes th
 
 ## Standards and limits
 
-This example follows the MCP [authorization flow](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), [discovery rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery) and [security requirements](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations), with [2025 client compatibility](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization). The local client is pre-registered. The template does not require dynamic registration or fetch client metadata documents. An issuer can offer other client registration options independently.
+This example follows the MCP [authorization flow](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), [discovery rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery) and [security requirements](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations), with [2025 client compatibility](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
 
-The demo uses [Keycloak's experimental resource indicators](https://www.keycloak.org/securing-apps/mcp-authz-server). Its introspection client ID equals the canonical resource URL so Keycloak can enforce the audience check as well. Access tokens last five minutes. Refresh tokens rotate. The realm uses development mode and a disposable test account. Blood 0.0.25 TLS and cryptography are pre-alpha and unaudited. Review the provider, TLS boundary, application and access policies before production use.
+The demo uses [Keycloak's experimental resource indicators and CIMD support](https://www.keycloak.org/securing-apps/mcp-authz-server). Its introspection client ID equals the canonical resource URL so Keycloak can enforce the audience check as well. Access tokens last five minutes. Refresh tokens rotate. The realm uses development mode and a disposable test account. Blood 0.0.25 TLS and cryptography are pre-alpha and unaudited. Review the provider, TLS boundary, application and access policies before production use.

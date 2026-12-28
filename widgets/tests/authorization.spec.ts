@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { login, oauth, server } from "./oauth";
+import { cimd, clientId, documentUrl, issuer, login, oauth, redirect, server } from "./oauth";
 
 test.skip(!oauth, "Requires the local OAuth Compose stack");
 
@@ -24,18 +24,65 @@ async function call(token?: string) {
   });
 }
 
-test("the demo issuer rejects a missing PKCE challenge and an unknown resource", async ({ page }) => {
-  const url = new URL("https://localhost:8443/realms/mcp/protocol/openid-connect/auth");
-  const redirect = "http://127.0.0.1:6276/oauth/callback";
+function authorize(fields: Record<string, string>, pkce = true) {
+  const url = new URL(issuer + "/protocol/openid-connect/auth");
   url.search = new URLSearchParams({
-    client_id: "blood-inspector", redirect_uri: redirect, response_type: "code",
+    client_id: clientId, redirect_uri: redirect, response_type: "code",
     scope: "mcp:access", resource: server + "/mcp", state: "test",
+    ...(pkce ? { code_challenge_method: "S256", code_challenge: "a".repeat(43) } : {}),
+    ...fields,
   }).toString();
-  const res = await fetch(url, { redirect: "manual" });
+  return fetch(url, { redirect: "manual" });
+}
+
+test("the issuer advertises the selected client policy and exposes no registration API", async () => {
+  const origin = new URL(issuer).origin;
+  const metadata = await (await fetch(origin + "/.well-known/oauth-authorization-server/realms/mcp")).json();
+  expect(metadata.issuer).toBe(issuer);
+  expect(metadata.client_id_metadata_document_supported ?? false).toBe(cimd);
+  expect(metadata.registration_endpoint).toBeUndefined();
+  const registration = await fetch(issuer + "/clients-registrations/openid-connect", {
+    method: "POST", redirect: "manual",
+  });
+  expect(registration.status).toBe(404);
+  if (!cimd) {
+    expect((await authorize({ client_id: documentUrl })).status).toBe(400);
+  }
+});
+
+test("CIMD enforces the document identity, redirect and resource allowlist before login", async () => {
+  test.skip(!cimd, "CIMD is disabled");
+  const res = await fetch(documentUrl, { redirect: "error" });
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toContain("application/json");
+  expect(res.headers.get("cache-control")).toContain("max-age=300");
+  const doc = await res.json();
+  expect(doc).toMatchObject({
+    client_id: documentUrl, client_name: expect.any(String),
+    redirect_uris: [redirect], token_endpoint_auth_method: "none",
+  });
+  // nginx returns the same bytes for the encoded path. The client IDs still differ.
+  const alias = documentUrl.replace(".json", "%2Ejson");
+  expect(await (await fetch(alias)).json()).toEqual(doc);
+  const rejected: Record<string, string>[] = [
+    { client_id: alias },
+    { client_id: documentUrl.replace("https:", "http:") },
+    { redirect_uri: redirect + "/wrong" },
+    { resource: "https://other.example.test/mcp" },
+  ];
+  for (const fields of rejected) {
+    const denied = await authorize(fields);
+    expect(denied.status).toBe(400);
+    expect(denied.headers.has("location")).toBe(false);
+  }
+});
+
+test("the issuer rejects missing PKCE and the static client cannot request an unknown resource", async ({ page }) => {
+  const res = await authorize({}, false);
   const location = new URL(res.headers.get("location")!);
   expect(location.origin + location.pathname).toBe(redirect);
   expect(location.searchParams.get("error")).toBe("invalid_request");
-  await expect(login(page, "https://other.example.test/mcp")).rejects.toThrow("invalid_target");
+  await expect(login(page, "https://other.example.test/mcp", "blood-inspector")).rejects.toThrow("invalid_target");
 });
 
 test("public discovery, code + PKCE, refresh, revocation and public HTML", async ({ page }) => {

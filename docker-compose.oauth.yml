@@ -14,6 +14,9 @@ services:
     image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     command: ["start-dev", "--import-realm", "--features=resource-indicators"]
     environment:
+      # Keycloak advertises a registration API by default in both discovery documents.
+      KC_SPI_WELL_KNOWN__OAUTH_AUTHORIZATION_SERVER__OPENID_CONFIGURATION_OVERRIDE: /opt/keycloak/conf/discovery.json
+      KC_SPI_WELL_KNOWN__OPENID_CONFIGURATION__OPENID_CONFIGURATION_OVERRIDE: /opt/keycloak/conf/discovery.json
       KC_HOSTNAME: https://localhost:8443
       KC_HTTP_HOST: 127.0.0.1
       KC_PROXY_HEADERS: xforwarded
@@ -23,6 +26,7 @@ services:
       MCP_DEMO_PASSWORD: ${MCP_DEMO_PASSWORD:?Run sh scripts/oauth-demo.sh up}
       OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?Run sh scripts/oauth-demo.sh up}
     volumes:
+      - ./oauth/discovery.json:/opt/keycloak/conf/discovery.json:ro
       - ./oauth/mcp-realm.json:/opt/keycloak/data/import/mcp-realm.json:ro
     healthcheck:
       test:

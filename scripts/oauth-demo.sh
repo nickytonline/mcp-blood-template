@@ -2,6 +2,11 @@
 # Local credentials stay in a private, ignored file. Keycloak state is disposable.
 set -eu
 cd "$(dirname "$0")/.."
+MCP_CIMD=${MCP_CIMD-1}
+case "$MCP_CIMD" in
+  1|0) ;;
+  *) echo "MCP_CIMD must be 1 or 0" >&2; exit 2 ;;
+esac
 case "${1:-}" in
   up)
     # Never substitute an unrelated resource server's live credentials.
@@ -26,13 +31,20 @@ case "${1:-}" in
         -CAcreateserial -days 14 -extfile .oauth/extensions -out .oauth/localhost.pem
       chmod 644 .oauth/ca.pem .oauth/localhost.pem
     fi
+    if [ "$MCP_CIMD" = 1 ]; then
+      python3 oauth/cimd/realm.py > .oauth/cimd-realm.json
+      chmod 644 .oauth/cimd-realm.json
+    fi
     set -- up --build --wait --wait-timeout 180
     ;;
   test)
-    export NODE_EXTRA_CA_CERTS="$PWD/.oauth/ca.pem" TEST_OAUTH=1
+    export NODE_EXTRA_CA_CERTS="$PWD/.oauth/ca.pem" TEST_OAUTH=1 TEST_CIMD="$MCP_CIMD"
     exec npm --prefix widgets test
     ;;
   down) set -- down ;;
   *) echo "Usage: sh scripts/oauth-demo.sh up|test|down" >&2; exit 2 ;;
 esac
-exec docker compose --env-file .env.oauth -f docker-compose.oauth.yml -p mcp-blood-oauth "$@"
+if [ "$MCP_CIMD" = 1 ]; then
+  set -- -f oauth/cimd/compose.yml "$@"
+fi
+exec docker compose --env-file .env.oauth -p mcp-blood-oauth -f docker-compose.oauth.yml "$@"
