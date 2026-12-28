@@ -17,7 +17,10 @@ Each skill may include up to 512 regular files and 16 MiB of raw data. Markdown,
 
 The [Skills beta](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) targets `2026-07-28`. Over HTTP, send the same bodies after authorization. Include `MCP-Protocol-Version: 2026-07-28` and an `Mcp-Method` header matching the request. For `resources/read`, also set `Mcp-Name` to the URI. All parameters below are per request. Neither a handshake nor state from earlier requests is required.
 
+From the repository root, build the binary and pipe four requests to it.
+
 ```sh
+blood build -o server
 ./server --stdio <<'EOF'
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 {"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}

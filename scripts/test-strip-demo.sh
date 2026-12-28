@@ -30,6 +30,10 @@ test ! -f docs/images/blood-lab.jpg
 test -f skills/monitor-pulse/SKILL.md
 grep -q 'server.pulse' skills/monitor-pulse/SKILL.md
 grep -q 'check_pulse' README.md
+grep -q 'monitor-pulse' README.md
+grep -q 'server.pulse' docs/REFERENCE.md
+grep -q '"my-server":' docs/REFERENCE.md
+grep -q 'src/tools.blood' docs/DEVELOPMENT.md
 grep -q 'opencode mcp add my-server ' README.md
 grep -q '"my-server": { "url":' README.md
 if git grep -nE 'draw_sample|inspect_sample|draw-blood|lab\.sample_ready|Blood Lab|blood-lab|lab\.pulse' -- src tests skills widgets README.md AGENTS.md docs .agents; then exit 1; fi

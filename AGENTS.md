@@ -4,7 +4,7 @@ This is a Blood 0.0.25 MCP server. Start with `blood guide`, `blood guide effect
 
 ## Starting a project
 
-When asked to remove the bundled examples, preview `scripts/strip-demo` in a fresh checkout before running `scripts/strip-demo --apply`. Review the diff and run the checks below. Use [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md) for a new tool and [add-widget](.agents/skills/add-widget/SKILL.md) for an optional MCP App.
+When asked to remove the bundled examples, preview `scripts/strip-demo --dry-run` in a clean checkout before adding custom tools. Review the preview before running `scripts/strip-demo --apply`. Review the diff and run the checks below. Use [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md) for a new tool and [add-widget](.agents/skills/add-widget/SKILL.md) for an optional MCP App.
 
 ## Commands
 

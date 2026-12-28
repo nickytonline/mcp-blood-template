@@ -85,7 +85,8 @@ for file in widgets/tests/authorization.spec.ts widgets/tests/host.ts widgets/te
 done
 
 # Keep the authoring guides and operational documentation in sync.
-rewrite README.md '
+for file in README.md docs/REFERENCE.md docs/DEVELOPMENT.md; do
+    rewrite "$file" '
     /^<!-- blood-lab -->/,/^<!-- end blood-lab -->/d
     /^| `draw_sample` |/d
     /^| `elicit_draw_sample` |/d
@@ -100,6 +101,7 @@ rewrite README.md '
     s/ and the sample picker//
     s/fictional lab event sources/server clock/
     s/`skill:\/\/draw-blood\/SKILL.md` or //'
+done
 rewrite docs/AGENT_SKILLS.md '
     /^Blood Lab ships/c\
 The [monitor-pulse](../skills/monitor-pulse/SKILL.md) skill checks uptime and watches live pulse events.
