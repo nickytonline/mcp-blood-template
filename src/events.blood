@@ -2,6 +2,16 @@ namespace template
 
 priv const PULSE: str = "lab.pulse"
 priv const READY_EVENT: str = "lab.sample_ready"
+priv const READY_SCHEMA: str = r#"{
+    "type":"object",
+    "properties":{
+        "sampleId":{"type":"string"},"drawnAt":{"type":"string"},"readyAt":{"type":"string"},
+        "test":{"type":"string","enum":["blood_type","glow_reaction"]},
+        "status":{"const":"ready"},"result":{"type":"string","description":"Fictional Blood Lab result"}
+    },
+    "required":["sampleId","drawnAt","readyAt","status","test","result"],
+    "additionalProperties":false
+}"#
 priv const RETENTION_MS: u64 = 3_600_000
 
 priv fn register_events() -> Vec<events.EventType> fails { std.json.Bad } {
@@ -15,10 +25,10 @@ priv fn register_events() -> Vec<events.EventType> fails { std.json.Bad } {
         },
         events.EventType {
             name: READY_EVENT, title: "Sample ready",
-            description: "Fires once 20 seconds after draw_sample. Pass its sampleId immediately.",
+            description: "Delivers a fictional test result once, 20 seconds after either draw tool. Subscribe immediately using the receipt’s sampleId.",
             delivery: ["poll", "push"],
             input_schema: std.json.Value.parse(SAMPLE_INPUT)?,
-            payload_schema: std.json.Value.parse(SAMPLE_SCHEMA)?,
+            payload_schema: std.json.Value.parse(READY_SCHEMA)?,
         },
     ]
 }
@@ -33,7 +43,7 @@ priv struct PulseData { unix_seconds: u64 }
 
 priv enum Source {
     Pulse { period: u64 },
-    Ready { sample: str, at: u64 },
+    Ready { sample: str, handle: SampleHandle },
 }
 
 priv struct Feed {
@@ -50,11 +60,11 @@ priv fn open_feed(sub: events.Subscription, now_ms: u64) -> Feed fails { jsonrpc
     }
     if sub.name == READY_EVENT {
         let filter = std.json.decode<SampleArgs>(raw) ?? fail bad
-        let drawn = sample_time(filter.sample_id) ?? fail bad
-        if drawn > now_ms { fail bad }
+        let handle = parse_sample(filter.sample_id) ?? fail bad
+        if handle.drawn > now_ms { fail bad }
         let key = "ready:${filter.sample_id}"
         let window = events.window(sub, key, now_ms, RETENTION_MS)?
-        return Feed { source: .Ready { sample: filter.sample_id, at: drawn + DELAY_MS }, key, window }
+        return Feed { source: .Ready { sample: filter.sample_id, handle }, key, window }
     }
     if sub.name != PULSE { fail jsonrpc.RpcError.new(-32023, "Unknown event") }
     let filter = std.json.decode<PulseArgs>(raw) ?? fail bad
@@ -69,7 +79,10 @@ priv fn next_time(feed: Feed) -> u64 {
     let after = feed.window.after
     match feed.source {
         .Pulse { period } => (after / period + 1) * period,
-        .Ready { at, .. } => if after < at { at } else { std.u64.MAX },
+        .Ready { handle, .. } => {
+            let at = handle.drawn + DELAY_MS
+            if after < at { at } else { std.u64.MAX }
+        }
     }
 }
 
@@ -83,8 +96,8 @@ priv fn occurrence(feed: Feed, ms: u64) -> events.Occurrence fails { std.json.Ba
                 data: std.json.Value.parse(std.json.encode(payload))?,
             }
         }
-        .Ready { sample, at } => {
-            let payload = inspect_sample(sample, at - DELAY_MS, ms)
+        .Ready { sample, handle } => {
+            let payload = inspect_sample(sample, handle, ms)
             events.Occurrence {
                 event_id: "ready-$sample", name: READY_EVENT, timestamp: iso_time(ms),
                 data: std.json.Value.parse(std.json.encode(payload))?,

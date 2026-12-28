@@ -63,17 +63,14 @@ priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.
     needs { Uptime, std.sys.Clock, std.sys.Random } fails { std.json.Bad, mcp.Error, elicitation.Error } {
     match call.name {
         "check_pulse" => check_pulse(call.decode<CheckPulseArgs>()?)?,
-        "draw_labeled_sample" => draw_labeled_sample(call, request, mut ask)?,
-        "draw_sample" => {
-            let _ = call.decode<DrawArgs>()?
-            draw_sample(.None)?
-        }
+        "elicit_draw_sample" => elicit_draw_sample(call, request, mut ask)?,
+        "draw_sample" => draw_sample(call.decode<DrawArgs>()?)?,
         "inspect_sample" => {
             let args = call.decode<SampleArgs>()?
             let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
-            let drawn = sample_time(args.sample_id) ?? return mcp.Tool.Result.error("Invalid sample ID.")
-            if drawn > ms { return mcp.Tool.Result.error("Sample is from the future.") }
-            mcp.Tool.Result.structured(inspect_sample(args.sample_id, drawn, ms))?
+            let handle = parse_sample(args.sample_id) ?? return mcp.Tool.Result.error("Invalid sample ID.")
+            if handle.drawn > ms { return mcp.Tool.Result.error("Sample is from the future.") }
+            mcp.Tool.Result.structured(inspect_sample(args.sample_id, handle, ms))?
         }
         _ => mcp.Tool.Result.error("Tool handler unavailable"),
     }
@@ -81,9 +78,9 @@ priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.
 
 priv fn call_tool(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result needs { Uptime, Log, std.sys.Clock, std.sys.Random } {
     let result = execute(call, request, mut ask) catch {
-        elicitation.Error.Unsupported => mcp.Tool.Result.error("This tool requires a 2026-07-28 client with form elicitation support."),
+        elicitation.Error.Unsupported => mcp.Tool.Result.error("This tool requires a 2026-07-28 client with form elicitation support. Ask the user to choose Blood type or Glow reaction in chat, then use draw_sample."),
         elicitation.Error.InvalidResponse => mcp.Tool.Result.error("Expected an elicitation response"),
-        elicitation.Error.InvalidContent => mcp.Tool.Result.error("Accepted but no content was returned"),
+        elicitation.Error.InvalidContent => mcp.Tool.Result.error("Expected a valid test selection. No sample was drawn."),
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema."),
         mcp.Error { .. } => mcp.Tool.Result.error("Unable to encode the tool result."),
     }

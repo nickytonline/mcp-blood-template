@@ -79,7 +79,7 @@ priv fn request(port: u16, verb: str, path: str, status: u16, body: str = "",
 }
 
 priv const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
-priv const SKILL: str = "skill://example-server/SKILL.md"
+priv const SKILL: str = "skill://draw-blood/SKILL.md"
 
 // Pass the fields of params as JSON so invalid arguments can be tested on the wire.
 priv fn rpc(method: str, fields: str = "", modern: bool = true) -> str {
@@ -159,7 +159,7 @@ test "discovery, tool schemas, annotations, errors and server pulse" {
         assert discovery.get("instructions")?.as_str() is .Some(text) && text.contains(SKILL)
         let tools = modern(port, "tools/list")?.get("tools")?
         assert tools.len() == 4
-        let _ = find_item(tools, "name", "draw_labeled_sample")?
+        let _ = find_item(tools, "name", "elicit_draw_sample")?
         let check_pulse = find_item(tools, "name", "check_pulse")?
         let _ = find_item(tools, "name", "draw_sample")?
         let _ = find_item(tools, "name", "inspect_sample")?
@@ -202,7 +202,7 @@ test "skills/get and resources/read agree with the original file and OpenSSL dig
         let port = free_port()?
         let child = start(port)?
         defer stop(move child)
-        let path = "../skills/example-server/SKILL.md"
+        let path = "../skills/draw-blood/SKILL.md"
         let original = std.sys.Fs.read_text(path)?
         let cmd = std.sys.command("openssl")
         cmd.args = ["dgst", "-sha256", "-r", path]
@@ -215,7 +215,7 @@ test "skills/get and resources/read agree with the original file and OpenSSL dig
         assert file.get("mimeType")?.as_str() is .Some("text/markdown")
         let read = modern(port, "resources/read", "\"uri\":\"$SKILL\"")?
         assert read.get("contents")?.at(0)?.get("text")?.as_str() == .Some(original.clone())
-        let data = modern(port, "resources/read", r#""uri":"skill://example-server/manifest.json""#)?
+        let data = modern(port, "resources/read", r#""uri":"skill://draw-blood/manifest.json""#)?
         let manifest = std.json.Value.parse(data.get("contents")?.at(0)?.get("text")?.as_str() ?? "")?
         let files = manifest.get("resources")?
         assert files.len() == 1
@@ -225,7 +225,7 @@ test "skills/get and resources/read agree with the original file and OpenSSL dig
         assert entry.get("digest")?.as_str() == .Some("sha256:$digest")
         let lookup = modern(port, "skills/get", "\"uri\":\"$SKILL\"")?
         assert lookup.get("skill")? == manifest
-        let missing = rpc("resources/read", r#""uri":"skill://example-server/../.env""#)
+        let missing = rpc("resources/read", r#""uri":"skill://draw-blood/../.env""#)
         let error = request(port, "POST", "/mcp", 200, missing)?
         assert std.json.Value.parse(error.body)?.get("error")?.get("code")?.as_i64() is .Some(-32602)
         let unsupported = request(port, "POST", "/mcp", 200, rpc("skills/unknown"))?
@@ -265,7 +265,7 @@ test "both 2025 revisions negotiate, call tools and reject deleted sessions" {
             let result = std.json.Value.parse(reply.body)?.get("result")?
             assert (try result.get("resultType")).is_err()
             assert result.get("structuredContent")?.get("label")?.as_str() == .Some(version.clone())
-            let read = rpc("resources/read", r#""uri":"skill://example-server/nope""#, false)
+            let read = rpc("resources/read", r#""uri":"skill://draw-blood/nope""#, false)
             let missing = request(port, "POST", "/mcp", 200, read, headers)?
             assert std.json.Value.parse(missing.body)?.get("error")?.get("code")?.as_i64() is .Some(-32002)
             let _ = request(port, "DELETE", "/mcp", 204, "", headers)?

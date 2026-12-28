@@ -1,75 +1,115 @@
 namespace template
 
-// Fictional lab only. The timestamp and random suffix live in the handle.
-// There is no database, private result, or claim of authenticity.
+// This demo reconstructs the chosen test and deadline from a public handle.
+// It stores no records and makes no claim that the handle is authentic.
 priv const DELAY_MS: u64 = 20_000
-priv const SAMPLE_SCHEMA: str = r#"{"type":"object","properties":{"sampleId":{"type":"string"},"bloodType":{"type":"string"},"drawnAt":{"type":"string"},"readyAt":{"type":"string"},"status":{"type":"string"}},"required":["sampleId","bloodType","drawnAt","readyAt","status"],"additionalProperties":false}"#
+priv const DRAW_INPUT: str = r#"{
+    "type":"object","properties":{
+        "test":{"type":"string","enum":["blood_type","glow_reaction"],"description":"Test explicitly chosen by the user. Never guess."}
+    },"required":["test"],"additionalProperties":false
+}"#
+priv const RECEIPT_SCHEMA: str = r#"{
+    "type":"object","properties":{
+        "sampleId":{"type":"string"},"test":{"type":"string","enum":["blood_type","glow_reaction"]},
+        "drawnAt":{"type":"string"},"readyAt":{"type":"string"},"status":{"const":"pending"}
+    },"required":["sampleId","test","drawnAt","readyAt","status"],"additionalProperties":false
+}"#
+priv const SAMPLE_SCHEMA: str = r#"{
+    "type":"object","properties":{
+        "sampleId":{"type":"string"},"test":{"type":"string","enum":["blood_type","glow_reaction"]},
+        "drawnAt":{"type":"string"},"readyAt":{"type":"string"},
+        "status":{"type":"string","enum":["pending","ready"]},
+        "result":{"type":"string","description":"Fictional test result, present only when ready"}
+    },"required":["sampleId","test","drawnAt","readyAt","status"],"additionalProperties":false
+}"#
 priv const SAMPLE_INPUT: str = r#"{"type":"object","properties":{"sampleId":{"type":"string"}},"required":["sampleId"],"additionalProperties":false}"#
 
 @derive(Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum LabTest {
+    BloodType
+    GlowReaction
+}
+
+@derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
-priv struct DrawArgs {}
+priv struct DrawArgs {
+    @std.Json(rename: "test") assay: LabTest
+}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields, rename_all: "camelCase")
 priv struct SampleArgs { sample_id: str }
 
+@derive(Copy)
+priv struct SampleHandle {
+    assay: LabTest
+    drawn: u64
+}
+
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct Sample {
     sample_id: str
-    blood_type: str = "MCP"
+    @std.Json(rename: "test") assay: LabTest
     drawn_at: str
     ready_at: str
     status: str
-    @std.Json(omit_empty: true)
-    label: Option<str> = .None
+    @std.Json(omit_empty: true) result: Option<str> = .None
 }
 
-// Only the receipt carries the label. inspect_sample reconstructs from the ID.
-priv fn draw_sample(move label: Option<str>) -> mcp.Tool.Result
+priv fn draw_sample(args: DrawArgs) -> mcp.Tool.Result
     needs { std.sys.Clock, std.sys.Random } fails { mcp.Error } {
     let nonce = std.sys.Random.bytes(8) ?? return mcp.Tool.Result.error("Could not draw sample.")
     let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
-    let id = "MCP-$ms-${std.enc.hex_str(nonce)}"
-    let sample = inspect_sample(id, ms, ms)
-    sample.label = move label
-    mcp.Tool.Result.structured(sample)?
+    let prefix = match args.assay { .BloodType => "MCP", .GlowReaction => "GLOW" }
+    let id = "$prefix-$ms-${std.enc.hex_str(nonce)}"
+    let handle = SampleHandle { assay: args.assay, drawn: ms }
+    mcp.Tool.Result.structured(inspect_sample(id, handle, ms))?
 }
 
-priv fn sample_time(id: str) -> Option<u64> {
-    if id.len() > 34 { return .None }
-    let tail = std.text.strip_prefix(id, "MCP-") ?? return .None
-    let fields = std.text.split_once(tail, "-") ?? return .None
+priv fn parse_sample(id: str) -> Option<SampleHandle> {
+    if id.len() > 35 { return .None }
+    let parts = std.text.split_once(id, "-") ?? return .None
+    let assay: LabTest = match parts.before {
+        "MCP" => .BloodType,
+        "GLOW" => .GlowReaction,
+        _ => return .None,
+    }
+    let fields = std.text.split_once(parts.after, "-") ?? return .None
     let ms = std.num.parse_u64(fields.before) ?? return .None
     if ms > 9_223_372_036_854 - DELAY_MS || fields.before != "$ms" || fields.after.len() != 16 { return .None }
     let nonce = std.enc.hex_decode_vec(fields.after) ?? return .None
     if std.enc.hex_str(nonce) != fields.after { return .None }
-    .Some(ms)
+    .Some(SampleHandle { assay, drawn: ms })
 }
 
 priv fn iso_time(ms: u64) -> str {
     std.time.format_rfc3339(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 })
 }
 
-priv fn inspect_sample(id: str, drawn: u64, now: u64) -> Sample {
-    let ready = drawn + DELAY_MS
-    Sample {
-        sample_id: id.clone(), drawn_at: iso_time(drawn), ready_at: iso_time(ready),
-        status: if now >= ready { "ready" } else { "pending" },
+priv fn inspect_sample(id: str, handle: SampleHandle, now: u64) -> Sample {
+    let ready = handle.drawn + DELAY_MS
+    let sample = Sample {
+        sample_id: id.clone(), assay: handle.assay, drawn_at: iso_time(handle.drawn),
+        ready_at: iso_time(ready), status: "pending",
     }
+    if now >= ready {
+        sample.status = "ready"
+        sample.result = .Some(match handle.assay { .BloodType => "MCP", .GlowReaction => "Crimson glow" })
+    }
+    sample
 }
 
 priv fn lab_tools(mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
-    let empty = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
     let hints = read_only()
     hints.idempotent_hint = .Some(false)
-    tools.push(mcp.Tool.new("draw_sample", "Draw a fictional blood type MCP sample. Subscribe to lab.sample_ready with sampleId within 20 seconds.", move empty)
-        .with_title("Draw sample")
-        .with_output_schema(mcp.Schema.parse(SAMPLE_SCHEMA)?)
+    tools.push(mcp.Tool.new("draw_sample", "Draw a fictional sample only when the user chose blood type or glow reaction. If no test was specified, use elicit_draw_sample. Watch lab.sample_ready immediately with the returned sampleId.", mcp.Schema.parse(DRAW_INPUT)?)
+        .with_title("Draw Sample")
+        .with_output_schema(mcp.Schema.parse(RECEIPT_SCHEMA)?)
         .with_annotations(hints))
-    tools.push(mcp.Tool.new("inspect_sample", "Check a fictional MCP sample by sampleId, including after a missed lab.sample_ready event.", mcp.Schema.parse(SAMPLE_INPUT)?)
-        .with_title("Inspect sample")
+    tools.push(mcp.Tool.new("inspect_sample", "Check a fictional sample by sampleId from either draw tool. Returns the test result once ready, even if you missed lab.sample_ready.", mcp.Schema.parse(SAMPLE_INPUT)?)
+        .with_title("Inspect Sample")
         .with_output_schema(mcp.Schema.parse(SAMPLE_SCHEMA)?)
         .with_annotations(read_only()))
 }

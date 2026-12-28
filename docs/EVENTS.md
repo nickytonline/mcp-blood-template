@@ -5,9 +5,9 @@ The server implements the [Events beta at 537c03d](https://github.com/modelconte
 | Event | Arguments | Occurrence |
 | --- | --- | --- |
 | `lab.pulse` | Optional `everySeconds`, integer from 1 through 60, default 1 | Each UTC second divisible by the interval, with `unixSeconds` |
-| `lab.sample_ready` | `sampleId` from `draw_sample` or `draw_labeled_sample` | One fictional sample becomes ready 20 seconds after the draw |
+| `lab.sample_ready` | `sampleId` from `draw_sample` or `elicit_draw_sample` | One fictional sample becomes ready 20 seconds after the draw |
 
-Each event offers poll and push. The `lab.pulse` stream demonstrates event delivery while `check_pulse` returns server uptime on demand. `lab.sample_ready` never includes a sample label. The beta allows any nonempty subset of modes. This example never stores callback URLs or contacts webhooks. Subscribe and unsubscribe requests for webhook delivery return `-32026`. Legacy clients and stdio can use the example tools without Events.
+Each event offers poll and push. The `lab.pulse` stream demonstrates event delivery while `check_pulse` returns server uptime on demand. The one-time `lab.sample_ready` payload contains the original receipt with `status: "ready"` and a `result` for the selected test. The beta allows any nonempty subset of modes. This example never stores callback URLs or contacts webhooks. Subscribe and unsubscribe requests for webhook delivery return `-32026`. Legacy clients and stdio can use the example tools without Events.
 
 ## Try it locally
 
@@ -39,13 +39,17 @@ The first SSE message is `notifications/events/active`. Each subsequent event or
 
 ## Watch a sample in OpenCode
 
-Connect the HTTP endpoint under the name `blood` in an environment with MCP Events and automations enabled. Ask the agent to list the MCP events. Then try this prompt.
+Add the HTTP endpoint with `opencode mcp add blood-lab --url http://127.0.0.1:3000/mcp` in a project with Events and automations enabled. Try either prompt.
 
-> Call blood_draw_sample once. Immediately create a one-time watch for blood's lab.sample_ready using the exact returned sampleId. When it fires, call blood_inspect_sample with that ID, report the status and remove the watch.
+> Draw a sample for blood typing in Blood Lab. Let me know when the result arrives.
 
-Inspect the sample directly if setup takes longer than 20 seconds. A new subscription skips historical events. The OpenCode 2.6.7 smoke test used a deterministic local model driver with the real OpenCode automation and HTTP server. The watch received the matching event after 20 seconds and inspection returned `ready`. The separate Playwright suite covers OAuth and public iframe HTML.
+> I'd like to draw a sample in Blood Lab. Let me pick the test, then watch for the result.
 
-The random suffix distinguishes handles generated at the same instant. The timestamp in the handle determines the result, so another process can answer after a restart. The handle is forgeable by design. Everything is fictional, with blood type `MCP`. Never enter patient information or use the handle as proof of access.
+The first path uses `draw_sample` with `{"test":"blood_type"}`. The second uses `elicit_draw_sample` with `{}`. Acceptance already draws the sample. A decline or cancellation ends the workflow. For either receipt, watch `lab.sample_ready` immediately with `{"sampleId":"<returned ID>"}`. Remove the watch when the matching result arrives. If setup takes longer than 20 seconds, use `inspect_sample` with the same ID. A new subscription skips historical events.
+
+In OpenCode 2.6.7, a deterministic local model driver exercised the terminal picker, Events watch and inspection. The watch received the matching event 20 seconds after acceptance and inspection returned the same result. Tool selection depends on the model and available permissions.
+
+The random suffix distinguishes handles generated at the same instant. The timestamp in the handle determines the result, so another process can answer after a restart. The handle is forgeable by design. The fictional results are `MCP` for `blood_type` and `Crimson glow` for `glow_reaction`. Never enter patient information or use the handle as proof of access.
 
 ## Delivery and recovery
 

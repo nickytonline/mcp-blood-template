@@ -17,6 +17,7 @@ test "stdio runner recovers after invalid input and keeps logs out of protocol o
         serve_stdio(mut session)?
         let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
         assert lines.len() == 3
+        assert std.json.Cursor.new(lines[0]).field("result")?.field("serverInfo")?.field("title")?.as_str()? == "Blood Lab"
         assert std.json.Cursor.new(lines[1]).field("result")?.field("isError")?.as_bool()?
         let result = std.json.Cursor.new(lines[2]).field("result")?
         let data = result.field("structuredContent")?

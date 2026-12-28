@@ -39,7 +39,7 @@ test "the public widget and MCP resource serve identical HTML with safe headers"
         assert reply_header(response, "Access-Control-Allow-Credentials").is_none()
         for file in [
             "SKILL.md", "src/pulse.ts", "pulse.js", "package.json", "missing.html", "check_pulse.html",
-            "../skills/example-server/SKILL.md", "inspect_sample.html",
+            "../skills/draw-blood/SKILL.md", "inspect_sample.html",
         ] {
             let _ = request(port, "GET", "/widgets/$file", 404)?
         }

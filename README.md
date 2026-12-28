@@ -2,6 +2,8 @@
 
 Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, [form elicitation](#form-elicitation), structured logs, [Skills over MCP](#skills-over-mcp), [MCP Apps](#mcp-apps) and [MCP Events](#mcp-events).
 
+The bundled demo, **Blood Lab**, runs fictional tests. Check the server’s pulse, choose a test in your MCP client and watch a result arrive 20 seconds later. All sample data is simulated. Never enter personal or medical information.
+
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
 ## Run locally
@@ -42,6 +44,27 @@ curl -fsS http://127.0.0.1:3000/mcp \
 ```
 
 Expect `{"status":"ok"}` and a tool result with `pulse` set to `alive`, your label, the server clock (`timestampMs`) and elapsed time since startup (`uptimeMs`) in `structuredContent`. Replace the method with `server/discover`, `tools/list` or `resources/list` and keep only `_meta` in `params` to explore the catalog.
+
+## Try Blood Lab in OpenCode
+
+With the HTTP server running, register the server in the project where you want to use it.
+
+```sh
+opencode mcp add blood-lab --url http://127.0.0.1:3000/mcp
+opencode
+```
+
+Try these prompts in separate conversations.
+
+| Ask | Expected behavior |
+| --- | --- |
+| “What skills does Blood Lab offer?” | A client with Skills over MCP can discover `draw-blood` and `monitor-pulse`. |
+| “Check Blood Lab’s pulse.” | The server returns uptime and a timestamp. Hosts with MCP Apps can also show the Pulse widget. |
+| “I’d like to draw a sample.” | The agent can open a picker with **Blood type** and **Glow reaction**. |
+| “Draw a sample for blood typing and let me know when it’s ready.” | A direct draw returns a receipt. An Events-capable client can watch for the result. |
+| “Inspect that sample.” | The agent reuses the receipt’s ID. No new sample is drawn. |
+
+OpenCode 2.6.7 shows the form in the terminal. Use ↑/↓ to select, Enter to submit or Esc to dismiss. Tool selection depends on the model. If it asks in chat, try “Let me pick the test using Blood Lab’s sample form.” Use the 2026-07-28 protocol for forms, Skills and Events.
 
 ## MCP Apps
 
@@ -91,7 +114,7 @@ For a host that launches from a different directory, use absolute paths in its M
 ```json
 {
   "mcpServers": {
-    "blood": {
+    "blood-lab": {
       "command": "/absolute/path/to/mcp-blood-template/server",
       "args": ["--stdio"],
       "env": {
@@ -118,7 +141,7 @@ The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inact
 
 ## MCP Events
 
-On modern HTTP, call `draw_sample` with `{}` and immediately watch `lab.sample_ready` with the returned `sampleId`. After 20 seconds, `inspect_sample` reports `ready`. This fictional lab uses blood type `MCP`. For a continuous example subscribe to `lab.pulse`. Each event supports polling and push.
+On modern HTTP, subscribe to `lab.sample_ready` immediately after either successful draw. Use the returned `sampleId` as the only event argument. At `readyAt`, the event and `inspect_sample` return the same sample with `status: "ready"` and a fictional `result`. Blood type returns `MCP`. Glow reaction returns `Crimson glow`. Fresh subscriptions skip past events, so inspect directly if you missed the deadline. For a continuous stream, try `lab.pulse`. Both events support polling and push.
 
 Follow [the Events guide](docs/EVENTS.md) for real Inspector, curl and OpenCode examples, OAuth behavior and replay limits. The [standalone package](pkg/events/README.md) supplies the protocol types and routing. The demo uses no external data source.
 
@@ -127,9 +150,9 @@ Follow [the Events guide](docs/EVENTS.md) for real Inspector, curl and OpenCode 
 | Tool | Arguments | Successful structured value |
 | --- | --- | --- |
 | `check_pulse` | `{}` or `{"label":"Lab console"}` | `{"pulse":"alive","label":"Lab console","timestampMs":1798425559809,"uptimeMs":83562}` |
-| `draw_labeled_sample` | `{}` | Asks for a fictional label on 2026-07-28. Returns the same receipt as `draw_sample` plus `label`, or `{"sampleId":null,"reason":"…"}` if skipped. |
-| `draw_sample` | `{}` | A fictional sample ID, blood type, draw time, ready time and pending status |
-| `inspect_sample` | `{"sampleId":"MCP-..."}` | The same sample with its current status |
+| `draw_sample` | `{"test":"blood_type"}` or `{"test":"glow_reaction"}` | Pending receipt with `sampleId`, `test`, `drawnAt`, `readyAt` and `status` |
+| `elicit_draw_sample` | `{}` | Asks the user to pick a test. Returns the same receipt on acceptance or `{"sampleId":null,"reason":"…"}` if skipped. |
+| `inspect_sample` | `{"sampleId":"<ID from either draw>"}` | The original receipt with the current status. The `result` field appears only after 20 seconds. |
 
 `check_pulse` reads the server’s wall clock for the Unix timestamp and a monotonic clock for uptime. The uptime applies to the process serving this request. Omit `label` for an empty string. `lab.pulse` is a separate event for testing live delivery.
 
@@ -139,22 +162,26 @@ All tools publish object input/output schemas. `check_pulse` and `inspect_sample
 
 On `2026-07-28`, `server/discover` advertises [the Skills beta](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) when there are bundled skills. Use `skills/list`, get a single entry with `skills/get` by its exact `SKILL.md` URI, or use `resources/directory/read` for one directory level. Both transports use the local [mcpskills package](pkg/skills). Try all four requests with [the example](docs/AGENT_SKILLS.md#try-the-extension).
 
-On all three revisions, read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
+[draw-blood](skills/draw-blood/SKILL.md) guides the two draw paths and result delivery. [monitor-pulse](skills/monitor-pulse/SKILL.md) checks uptime and watches the server clock. These are discoverable skills. They add no tools to the catalog.
+
+On all three revisions, list the files with `resources/list` and read `skill://draw-blood/SKILL.md` or `skill://monitor-pulse/SKILL.md` with `resources/read`. Each directory also exposes `manifest.json`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
 
 ### Form elicitation
 
-`draw_labeled_sample` shows [multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) over HTTP and stdio. The client declares [form support](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) on **each** request. The first reply has `resultType: "input_required"` and an `inputRequests.label` form. The host asks the user, then retries with a different ID and `params.inputResponses.label`. No server-side session or `requestState` is needed. Each HTTP round goes through the same access policy.
+`elicit_draw_sample` shows [multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) over HTTP and stdio. The client declares [form support](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) on **each** request. The first reply has `resultType: "input_required"` and an `inputRequests.test` form. The host asks the user, then retries with a different ID and `params.inputResponses.test`. No server-side session or `requestState` is needed. Each HTTP round goes through the same access policy.
 
 Try both requests after `blood build -o server`.
 
 ```sh
 ./server --stdio <<'EOF'
-{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"draw_labeled_sample","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"draw_labeled_sample","arguments":{},"inputResponses":{"label":{"action":"accept","content":{"label":"Vial 07"}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"elicit_draw_sample","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"elicit_draw_sample","arguments":{},"inputResponses":{"test":{"action":"accept","content":{"test":"glow_reaction"}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
 EOF
 ```
 
-The host asks “What should I put on the sample label?” Use 1–48 characters of fictional, nonblank text. An accepted label appears only on the receipt. It stays out of the sample ID, subsequent `inspect_sample` calls and Events. For `decline` or `cancel`, omit `content`. Both are successful outcomes that draw no sample. A 2025 client, a client lacking form support or a malformed answer receives a tool error. An empty `elicitation: {}` capability supports forms for compatibility. This example only asks for non-sensitive text. Treat every answer as untrusted input and never use it as authorization.
+The host asks “Which test should Blood Lab run?” The required `test` field uses titled `oneOf` options with no default. Accepting the form draws one sample. Do not repeat the draw. For `decline` or `cancel`, omit `content`. Both are successful outcomes with no sample. A malformed answer returns a tool error. An empty `elicitation: {}` capability supports forms for compatibility.
+
+If the client only supports 2025 or lacks form support, the tool returns `isError: true` with instructions to ask in chat and use `draw_sample` after the user chooses. The direct tool works in all three versions. Treat every answer as untrusted input and never use it as authorization.
 
 ### Gaps in Blood 0.0.25
 
@@ -170,7 +197,7 @@ See [reproducers and feature requests](docs/UPSTREAM.md) before [filing an issue
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | Use `0.0.0.0` to listen on all IPv4 interfaces. |
 | `PORT` | `3000` | TCP port from 1 through 65535. |
-| `SERVER_NAME` | `mcp-blood-template` | MCP implementation name. |
+| `SERVER_NAME` | `mcp-blood-template` | MCP implementation name. The default name also advertises the display title Blood Lab. |
 | `SERVER_VERSION` | `0.1.0` | MCP implementation version. |
 | `LOG_LEVEL` | `info` | Minimum stderr severity, one of `debug`, `info`, `warn` or `error`. |
 | `WIDGETS_DIR` | `widgets/dist`, then `widgets/static` per tool | Set an explicit directory for standalone HTML, or an empty string to disable widgets. Files are public. Restart after changing them. |
@@ -198,7 +225,7 @@ blood build -o server
 | --- | --- |
 | [Blood](src/server_tests.blood) | Built-in `test` blocks and `assert` exercise the router, MCP sessions, stdio, skills, configuration, widgets and authorization with test effect layers. |
 | [Blood transport suite](tests/src/transport_tests.blood) | Starts the compiled server, checks both protocol eras with `curl`, compares the skill digest with `openssl`, exercises real stdio pipes and verifies shutdown. [Events tests](tests/src/events_tests.blood) run concurrent SSE clients and replay events through polling. Disable verdict caching to rerun against the current binary and assets. |
-| [TypeScript and Playwright](widgets/tests) | Chromium runs the interactive iframe with the official AppBridge. CI repeats the [OAuth tests](docs/OAUTH.md#automated-checks) with CIMD enabled and disabled. |
+| [TypeScript and Playwright](widgets/tests) | Chromium runs the interactive iframe with the official AppBridge. The official MCP client exercises skill verification and the sample picker. CI repeats the [OAuth tests](docs/OAUTH.md#automated-checks) with CIMD enabled and disabled. |
 
 Build the native server before running the browser suite.
 
@@ -214,7 +241,8 @@ npm --prefix widgets test
 | [src/main.blood](src/main.blood) | Provide host effects, load configuration and select a transport. |
 | [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config` and dispatch events. |
 | [src/wire.blood](src/wire.blood) | Provide the original request and SDK response to the same adapters on both transports. |
-| [src/elicitation.blood](src/elicitation.blood) and [pkg/elicitation](pkg/elicitation) | Define the sample label form, check capabilities and decode typed answers. |
+| [src/lab.blood](src/lab.blood) | Decode the test, create stateless sample handles and compute the result shared by inspection and Events. |
+| [src/elicitation.blood](src/elicitation.blood) and [pkg/elicitation](pkg/elicitation) | Define the test picker, check capabilities and decode typed answers. |
 | [pkg/events](pkg/events) and [src/events.blood](src/events.blood) | Route Events requests and provide the fictional lab event sources. |
 | [src/stream.blood](src/stream.blood) | Drive the HTTP reactor, SSE subscriptions, heartbeats and connection cleanup. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
@@ -225,7 +253,7 @@ npm --prefix widgets test
 | [src/apps.blood](src/apps.blood) | Load registered tools’ HTML from disk and attach `ui://` links. |
 | [src/config.blood](src/config.blood) and [src/logger.blood](src/logger.blood) | Validate environment and CLI input and log JSON to stderr. |
 
-To adapt the template, change the package name and version in `package.blood` and the matching server defaults in `src/config.blood`. Keep `entry` aligned with the Blood namespace. Follow the [tool authoring guide](.agents/skills/create-mcp-tool/SKILL.md), replace the [example skill](skills/example-server/SKILL.md) and update its tests. [workspace.blood](workspace.blood) pins the compiler and grants dependencies their capabilities. The dependencies in `package.lock` resolve to the compiler's release tag.
+To adapt the template, change the package name and version in `package.blood` and the matching server defaults in `src/config.blood`. Keep `entry` aligned with the Blood namespace. Follow the [tool authoring guide](.agents/skills/create-mcp-tool/SKILL.md), replace the [demo skills](skills/) and update their tests. [workspace.blood](workspace.blood) pins the compiler and grants dependencies their capabilities. The dependencies in `package.lock` resolve to the compiler's release tag.
 
 ## Docker
 

@@ -36,9 +36,10 @@ test "poll bootstrap, ordered pages, overlapping filters, quiet progress and rep
 
 test "drawn handle yields one matching result at the deadline and never backfills on a fresh subscription" {
     let id = "MCP-1234-0123456789abcdef"
-    assert sample_time(id) is .Some(1_234)
+    let handle = parse_sample(id) ?? fail std.NotFound {}
+    assert handle.drawn == 1_234 && handle.assay is .BloodType
     for bad in ["MCP-1234-zzz", "MCP-0001-0123456789abcdef", "MCP-9999999999999-0123456789abcdef"] {
-        assert sample_time(bad).is_none()
+        assert parse_sample(bad).is_none()
     }
     let sub = events.Subscription {
         name: READY_EVENT,
@@ -46,15 +47,38 @@ test "drawn handle yields one matching result at the deadline and never backfill
     }
     let first = poll_events(sub, event_meta(), 1_234)?
     assert first.events.is_empty()
-    assert inspect_sample(id, 1_234, 21_233).status == "pending"
+    let before = inspect_sample(id, handle, 21_233)
+    assert before.status == "pending"
+    assert !std.json.encode(before).contains("result")
     sub.cursor = .Some(first.cursor)
     let ready = poll_events(sub, event_meta(), 21_234)?
     assert ready.events.len() == 1 && ready.events[0].name == READY_EVENT
-    assert ready.events[0].data.encode() == std.json.encode(inspect_sample(id, 1_234, 21_234))
+    assert ready.events[0].data.get("result")?.as_str() is .Some("MCP")
+    assert ready.events[0].data.get("status")?.as_str() is .Some("ready")
+    assert ready.events[0].data.encode() == std.json.encode(inspect_sample(id, handle, 21_234))
     sub.cursor = .Some(ready.cursor)
     assert poll_events(sub, event_meta(), 40_000)?.events.is_empty()
     sub.cursor = .None
     assert poll_events(sub, event_meta(), 50_000)?.events.is_empty()
+}
+
+test "glow reaction follows the same deadline through inspection and events" {
+    let id = "GLOW-1234-0123456789abcdef"
+    let handle = parse_sample(id) ?? fail std.NotFound {}
+    let sub = events.Subscription {
+        name: READY_EVENT,
+        arguments: .Some(std.json.Value.parse(std.json.encode(SampleArgs { sample_id: id.clone() }))?),
+    }
+    let first = poll_events(sub, event_meta(), 21_233)?
+    assert first.events.is_empty()
+    sub.cursor = .Some(first.cursor)
+    let batch = poll_events(sub, event_meta(), 21_234)?
+    assert batch.events.len() == 1
+    let data = batch.events[0].data
+    assert data.get("test")?.as_str() is .Some("glow_reaction")
+    assert data.get("result")?.as_str() is .Some("Crimson glow")
+    assert data.encode() == std.json.encode(inspect_sample(id, handle, 21_234))
+    assert parse_sample("OTHER-1234-0123456789abcdef").is_none()
 }
 
 test "subscription arguments are checked against the selected source" {

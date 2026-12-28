@@ -2,6 +2,8 @@
 
 The server scans `SKILLS_DIR` once at startup. The default is `skills/`. The separate `.agents/skills/` tree contains development instructions and stays outside the runtime image.
 
+Blood Lab ships [draw-blood](../skills/draw-blood/SKILL.md) for a simulated test and [monitor-pulse](../skills/monitor-pulse/SKILL.md) for uptime and live pulse events. Ask “What skills does Blood Lab offer?” With `blood-lab` as the server alias, OpenCode can load `blood-lab:draw-blood` and `blood-lab:monitor-pulse` through its own skill loader.
+
 ## Publish a skill
 
 1. Create `skills/<name>/SKILL.md`. Use 1–64 lowercase letters, digits and single hyphens. Start and end with a letter or digit.
@@ -19,8 +21,8 @@ The [Skills beta](https://github.com/modelcontextprotocol/ext-skills/blob/main/s
 ./server --stdio <<'EOF'
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 {"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
-{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{"uri":"skill://example-server/SKILL.md","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
-{"jsonrpc":"2.0","id":4,"method":"resources/directory/read","params":{"uri":"skill://example-server","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{"uri":"skill://draw-blood/SKILL.md","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":4,"method":"resources/directory/read","params":{"uri":"skill://draw-blood","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 EOF
 ```
 
@@ -39,7 +41,7 @@ This template serves static bundles. It preserves extra YAML fields, including n
 
 On `2026-07-28` use `server/discover`. On a 2025 connection use `initialize`. The instructions include each document URI. Both eras support ordinary MCP resources.
 
-1. Discover the skill with `skills/list` and use `skills/get` with `{"uri":"skill://example-server/SKILL.md"}` for the manifest. Use `result.skill`. If the client lacks extension support, use `resources/list` and read `skill://example-server/manifest.json` with `resources/read`. Parse `contents[0].text` as JSON.
+1. Discover the skill with `skills/list` and use `skills/get` with `{"uri":"skill://draw-blood/SKILL.md"}` for the manifest. Use `result.skill`. If the client lacks extension support, use `resources/list` and read `skill://draw-blood/manifest.json` with `resources/read`. Parse `contents[0].text` as JSON.
 2. The manifest gives the entry `uri`, `frontmatter.name`, `frontmatter.description` and a `resources` array. Each entry has `uri`, `size` in bytes and `digest` in the form `sha256:<lowercase hex>`. The generated manifest excludes itself.
 3. Read only the exact URI of a file you need, when you need it. Encode text as UTF-8 without changing whitespace, or decode the blob from base64. Compare length and SHA-256 against the manifest. The [Blood transport tests](../tests/src/transport_tests.blood) check the digest independently with `openssl dgst -sha256`.
 4. Compare all parsed frontmatter with the held entry. Stop on any mismatch, refresh the manifest and require fresh approval for changed contents. Unknown resource URIs return `-32002` on 2025 requests and `-32602` on 2026 requests.

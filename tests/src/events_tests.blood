@@ -107,9 +107,9 @@ test "concurrent push streams deliver correlated events and heartbeats while HTT
         let active = read_event(mut client, mut buffer, "active")?
         assert active.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
         assert active.get("heartbeatMs")?.as_u64() is .Some(30_000)
-        let drawn = modern(port, "tools/call", r#""name":"draw_sample","arguments":{}"#)?.get("structuredContent")?
+        let drawn = modern(port, "tools/call", r#""name":"draw_sample","arguments":{"test":"blood_type"}"#)?.get("structuredContent")?
         assert drawn.get("status")?.as_str() is .Some("pending")
-        assert drawn.get("bloodType")?.as_str() is .Some("MCP")
+        assert (try drawn.get("result")).is_err()
         let id = drawn.get("sampleId")?.encode()
         let args = "\"arguments\":{\"sampleId\":$id}"
         let sample = listen(port, "lab.sample_ready", "\"name\":\"lab.sample_ready\",\"heartbeatMs\":1000,$args")?

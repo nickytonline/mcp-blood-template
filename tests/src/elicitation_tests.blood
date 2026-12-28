@@ -1,6 +1,6 @@
 namespace transport
 
-priv const ELICIT: str = r#""name":"draw_labeled_sample","arguments":{}"#
+priv const ELICIT: str = r#""name":"elicit_draw_sample","arguments":{}"#
 priv const FORM_CAPS: str = r#"{"elicitation":{"form":{}}}"#
 
 priv fn elicit(id: str, answers: str = "", caps: str = FORM_CAPS) -> str {
@@ -26,17 +26,22 @@ priv fn round_trip(port: u16, id: str, answers: str = "", caps: str = FORM_CAPS)
 priv fn check_prompt(result: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
     assert result.get("resultType")?.as_str() is .Some("input_required")
     assert (try result.get("content")).is_err() && (try result.get("requestState")).is_err()
-    let input = result.get("inputRequests")?.get("label")?
+    let input = result.get("inputRequests")?.get("test")?
     assert input.get("method")?.as_str() is .Some("elicitation/create")
     let params = input.get("params")?
     assert params.get("mode")?.as_str() is .Some("form")
-    assert params.get("message")?.as_str() is .Some("What should I put on the sample label?")
+    assert params.get("message")?.as_str() is .Some("Which test should Blood Lab run?")
     let schema = params.get("requestedSchema")?
-    assert schema.get("required")?.encode() == r#"["label"]"#
-    let label = schema.get("properties")?.get("label")?
-    assert label.get("type")?.as_str() is .Some("string")
-    assert label.get("minLength")?.as_u64() is .Some(1)
-    assert label.get("maxLength")?.as_u64() is .Some(48)
+    assert schema.get("required")?.encode() == r#"["test"]"#
+    let field = schema.get("properties")?.get("test")?
+    assert field.get("type")?.as_str() is .Some("string")
+    assert (try field.get("default")).is_err()
+    let options = field.get("oneOf")?
+    assert options.len() == 2
+    assert options.at(0)?.get("title")?.as_str() is .Some("Blood type")
+    assert options.at(0)?.get("const")?.as_str() is .Some("blood_type")
+    assert options.at(1)?.get("title")?.as_str() is .Some("Glow reaction")
+    assert options.at(1)?.get("const")?.as_str() is .Some("glow_reaction")
 }
 
 priv fn completed(result: std.json.Value) -> std.json.Value
@@ -56,7 +61,7 @@ test "HTTP requests and resolves stateless forms with accept, decline and cancel
         let child = start(port)?
         defer stop(move child)
         let tools = modern(port, "tools/list")?.get("tools")?
-        let tool = find_item(tools, "name", "draw_labeled_sample")?
+        let tool = find_item(tools, "name", "elicit_draw_sample")?
         assert tool.get("inputSchema")?.get("additionalProperties")?.as_bool() is .Some(false)
         let outputs = tool.get("outputSchema")?.get("properties")?
         let choices = outputs.get("sampleId")?.get("anyOf")?
@@ -65,22 +70,22 @@ test "HTTP requests and resolves stateless forms with accept, decline and cancel
         assert choices.at(1)?.get("type")?.as_str() is .Some("null")
         assert tool.get("annotations")?.get("readOnlyHint")?.as_bool() is .Some(true)
         check_prompt(round_trip(port, "first")?)?
-        let input = r#"{"label":{"action":"accept","content":{"label":"Hello\n🩸"}}}"#
+        let input = r#"{"test":{"action":"accept","content":{"test":"glow_reaction"}}}"#
         let accepted = completed(round_trip(port, "second", input)?)?
-        assert accepted.get("label")?.as_str() is .Some("Hello\n🩸")
+        assert accepted.get("test")?.as_str() is .Some("glow_reaction")
         assert (try accepted.get("reason")).is_err()
         assert accepted.get("status")?.as_str() is .Some("pending")
-        assert accepted.get("bloodType")?.as_str() is .Some("MCP")
+        assert (try accepted.get("result")).is_err()
         let id = accepted.get("sampleId")?.encode()
-        assert !id.contains("Hello")
+        assert id.contains("GLOW-")
         let args = "\"name\":\"inspect_sample\",\"arguments\":{\"sampleId\":$id}"
         let inspected = modern(port, "tools/call", args)?.get("structuredContent")?
-        assert (try inspected.get("label")).is_err()
+        assert inspected == accepted
         assert inspected.get("readyAt")? == accepted.get("readyAt")?
         assert inspected.get("drawnAt")? == accepted.get("drawnAt")?
         for action in ["decline", "cancel"] {
             check_prompt(round_trip(port, "ask-$action")?)?
-            let body = "{\"label\":{\"action\":\"$action\"}}"
+            let body = "{\"test\":{\"action\":\"$action\"}}"
             let output = completed(round_trip(port, "retry-$action", body)?)?
             assert output.get("sampleId")?.is_null()
             assert output.len() == 2
@@ -102,11 +107,11 @@ test "unsupported clients and malformed replies return tool errors without pushi
             assert (try denied.get("inputRequests")).is_err()
         }
         for content in [
-            "{}", r#"{"label":42}"#, r#"{"label":""}"#, r#"{"label":"   "}"#,
-            r#"{"label":"1234567890123456789012345678901234567890123456789"}"#,
-            r#"{"label":"Lab","extra":"field"}"#,
+            "{}", r#"{"test":42}"#, r#"{"test":""}"#, r#"{"test":"   "}"#,
+            r#"{"test":"not_a_test"}"#,
+            r#"{"test":"blood_type","extra":"field"}"#,
         ] {
-            let answers = "{\"label\":{\"action\":\"accept\",\"content\":$content}}"
+            let answers = "{\"test\":{\"action\":\"accept\",\"content\":$content}}"
             let bad = round_trip(port, "malformed", answers)?
             assert bad.get("isError")?.as_bool() is .Some(true)
             assert (try bad.get("structuredContent")).is_err()
@@ -118,6 +123,11 @@ test "unsupported clients and malformed replies return tool errors without pushi
             let result = std.json.Value.parse(response.body)?.get("result")?
             assert result.get("isError")?.as_bool() is .Some(true)
             assert (try result.get("resultType")).is_err()
+            let draw = rpc("tools/call", r#""name":"draw_sample","arguments":{"test":"blood_type"}"#, false)
+            let direct = request(port, "POST", "/mcp", 200, draw, headers)?
+            let receipt = std.json.Value.parse(direct.body)?.get("result")?.get("structuredContent")?
+            assert receipt.get("test")?.as_str() is .Some("blood_type")
+            assert receipt.get("sampleId")?.is_str()
             let _ = request(port, "DELETE", "/mcp", 204, "", headers)?
         }
         check_prompt(round_trip(port, "after-errors")?)?
@@ -127,16 +137,44 @@ test "unsupported clients and malformed replies return tool errors without pushi
 test "stdio handles multiple forms in one write and keeps input off stderr" {
     provide { std.sys.Host } {
         let ask = elicit("ask", "", r#"{"elicitation":{}}"#)
-        let accept = elicit("submit", r#"{"label":{"action":"accept","content":{"label":"private sample"}}}"#)
-        let cancel = elicit("closed", r#"{"label":{"action":"cancel"}}"#)
+        let accept = elicit("submit", r#"{"test":{"action":"accept","content":{"test":"blood_type"}}}"#)
+        let cancel = elicit("closed", r#"{"test":{"action":"cancel"}}"#)
         let output = stdio("\r\n$ask\r\n$accept\n$cancel")?
-        assert !output.stderr.contains("private sample")
+        assert !output.stderr.contains("blood_type")
         let lines = output.stdout.lines()
         assert lines.len() == 3
         check_prompt(std.json.Value.parse(lines[0])?.get("result")?)?
         let submitted = std.json.Value.parse(lines[1])?
         assert submitted.get("id")?.as_str() is .Some("submit")
-        assert completed(submitted.get("result")?)?.get("label")?.as_str() is .Some("private sample")
+        assert completed(submitted.get("result")?)?.get("test")?.as_str() is .Some("blood_type")
         assert completed(std.json.Value.parse(lines[2])?.get("result")?)?.get("sampleId")?.is_null()
+    }
+}
+
+test "direct draws require an explicit supported test and never choose for the user" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let tools = modern(port, "tools/list")?.get("tools")?
+        let schema = find_item(tools, "name", "draw_sample")?.get("inputSchema")?
+        assert schema.get("required")?.encode() == r#"["test"]"#
+        let options = schema.get("properties")?.get("test")?.get("enum")?
+        assert options.encode() == r#"["blood_type","glow_reaction"]"#
+        for raw in ["{}", r#"{"test":"unspecified"}"#, r#"{"test":"glow_reaction","label":"extra"}"#] {
+            let failed = modern(port, "tools/call", "\"name\":\"draw_sample\",\"arguments\":$raw")?
+            assert failed.get("isError")?.as_bool() is .Some(true)
+            assert (try failed.get("structuredContent")).is_err()
+        }
+        for choice in ["blood_type", "glow_reaction"] {
+            let args = "\"name\":\"draw_sample\",\"arguments\":{\"test\":\"$choice\"}"
+            let draw = completed(modern(port, "tools/call", args)?)?
+            assert draw.get("test")?.as_str() == .Some(choice.clone())
+            assert draw.get("status")?.as_str() is .Some("pending")
+            assert (try draw.get("result")).is_err()
+            let id = draw.get("sampleId")?.encode()
+            let inspect = "\"name\":\"inspect_sample\",\"arguments\":{\"sampleId\":$id}"
+            assert completed(modern(port, "tools/call", inspect)?)? == draw
+        }
     }
 }

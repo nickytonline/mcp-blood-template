@@ -1,10 +1,10 @@
 namespace template
 
-priv const LABEL_KEY: str = "label"
+priv const TEST_KEY: str = "test"
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
-priv struct SampleLabel { label: str }
+priv struct PromptArgs {}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -18,42 +18,38 @@ priv fn elicit_tool() -> mcp.Tool fails { mcp.Error } {
     let output = mcp.Schema.parse(r#"{
         "type":"object","properties":{
             "sampleId":{"anyOf":[{"type":"string"},{"type":"null"}]},
-            "label":{"type":"string","minLength":1,"maxLength":48},
-            "bloodType":{"type":"string"},"drawnAt":{"type":"string"},
-            "readyAt":{"type":"string"},"status":{"type":"string"},
+            "test":{"type":"string","enum":["blood_type","glow_reaction"]},
+            "drawnAt":{"type":"string"},"readyAt":{"type":"string"},"status":{"const":"pending"},
             "reason":{"type":"string","description":"Why the draw was skipped"}
         },"required":["sampleId"],"additionalProperties":false
     }"#)?
     let hints = read_only()
     hints.idempotent_hint = .Some(false)
-    mcp.Tool.new("draw_labeled_sample", "Ask for a fictional label, then draw a simulated MCP sample. Only the receipt includes the label.", move input)
-        .with_title("Draw Labeled Sample")
+    mcp.Tool.new("elicit_draw_sample", "Use when the user asks to draw a sample without naming a test. Let them pick Blood type or Glow reaction, then draw one fictional sample. Watch lab.sample_ready only if a sampleId was returned.", move input)
+        .with_title("Choose a Test and Draw a Sample")
         .with_output_schema(move output)
         .with_annotations(hints)
 }
 
-priv fn draw_labeled_sample(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
+priv fn elicit_draw_sample(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
     needs { std.sys.Clock, std.sys.Random } fails { std.json.Bad, mcp.Error, elicitation.Error } {
-    let _ = call.decode<DrawArgs>()?
-    match elicitation.answer<SampleLabel>(request, LABEL_KEY)? {
+    let _ = call.decode<PromptArgs>()?
+    match elicitation.answer<DrawArgs>(request, TEST_KEY)? {
         .Ask => {
-            let message = "What should I put on the sample label?"
+            let message = "Which test should Blood Lab run?"
             let schema = std.json.Value.parse(r#"{
                 "type":"object",
-                "properties":{"label":{"type":"string","title":"Sample label","description":"Use a fictional label. No personal or medical information.","minLength":1,"maxLength":48}},
-                "required":["label"]
+                "properties":{"test":{"type":"string","title":"Sample test","oneOf":[
+                    {"const":"blood_type","title":"Blood type"},
+                    {"const":"glow_reaction","title":"Glow reaction"}
+                ]}},
+                "required":["test"]
             }"#)?
-            ask = .Some(elicitation.Form { key: LABEL_KEY, message: message.clone(), requested_schema: schema })
-            // Session owns completion and the wire ID. The adapter projects
-            // this prompt into an input_required result before writing.
+            ask = .Some(elicitation.Form { key: TEST_KEY, message: message.clone(), requested_schema: schema })
+            // Session owns the wire ID. The adapter emits input_required.
             mcp.Tool.Result.text(message)
         }
-        .Accept(args) => {
-            if args.label.trim().is_empty() || std.text.char_count(args.label) > 48 {
-                return mcp.Tool.Result.error("Use a nonblank fictional label of at most 48 characters.")
-            }
-            draw_sample(.Some(args.label.clone()))?
-        }
+        .Accept(args) => draw_sample(args)?,
         .Decline => mcp.Tool.Result.structured(SkippedDraw { reason: "User declined the sample draw" })?,
         .Cancel => mcp.Tool.Result.structured(SkippedDraw { reason: "Sample draw was cancelled" })?,
     }

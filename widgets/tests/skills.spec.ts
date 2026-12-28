@@ -25,16 +25,19 @@ for (const mode of ["HTTP", "stdio"] as const) {
       const cache = { ttlMs: 300_000, cacheScope: oauth ? "private" : "public" };
       const list = await skills.list();
       expect(list).toMatchObject({ ...cache, invalid: [] });
-      const uri = "skill://example-server/SKILL.md";
-      const found = await skills.get(uri);
-      expect(found).toMatchObject(cache);
-      expect(list.skills).toContainEqual(found.skill);
-      const directory = await skills.readDirectory("skill://example-server");
-      expect(directory).toMatchObject(cache);
-      expect(directory.resources.map(item => item.uri)).toContain(uri);
-      const file = await skills.read(found.skill);
-      expect(file.verified).toBe(true);
-      expect(file.frontmatter).toEqual(found.skill.frontmatter);
+      for (const name of ["draw-blood", "monitor-pulse"]) {
+        const uri = `skill://${name}/SKILL.md`;
+        const found = await skills.get(uri);
+        expect(found).toMatchObject(cache);
+        expect(found.skill.frontmatter.name).toBe(name);
+        expect(list.skills).toContainEqual(found.skill);
+        const directory = await skills.readDirectory(`skill://${name}`);
+        expect(directory).toMatchObject(cache);
+        expect(directory.resources.map(item => item.uri)).toContain(uri);
+        const file = await skills.read(found.skill);
+        expect(file.verified).toBe(true);
+        expect(file.frontmatter).toEqual(found.skill.frontmatter);
+      }
     } finally {
       await client.close();
       if (session) await session.revoke(session.access_token);

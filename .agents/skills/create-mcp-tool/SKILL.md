@@ -59,7 +59,7 @@ For external work, define a service with a typed failure, request it in `needs` 
 
 Map expected failures to safe `mcp.Tool.Result.error` messages in `call_tool`. Successful negative outcomes belong in the output schema. Keep the shared logging path and omit raw arguments. Let `mcp.Session` report protocol failures. Avoid hand-built JSON-RPC and separate per-transport registrations.
 
-For a 2026-07-28 form round trip, follow `draw_labeled_sample` in `src/elicitation.blood`. Call `elicitation.answer<T>` with the original request and the same key on every attempt. On `.Ask`, set `ask` to a typed form with a flat schema. On `.Accept`, validate the answer. Handle `.Decline` and `.Cancel` as normal outcomes. Never collect secrets or rely on the client to authorize an action. Add HTTP and stdio tests under `tests/src/elicitation_tests.blood`.
+For a 2026-07-28 form round trip, follow `elicit_draw_sample` in `src/elicitation.blood`. Call `elicitation.answer<T>` with the original request and the same key on every attempt. On `.Ask`, set `ask` to a typed form with a flat schema. On `.Accept`, validate the answer. Handle `.Decline` and `.Cancel` as normal outcomes. Never collect secrets or rely on the client to authorize an action. Add HTTP and stdio tests under `tests/src/elicitation_tests.blood`.
 
 For an optional HTML view, follow [add-widget](../add-widget/SKILL.md). Keep text and structured output usable on their own.
 
