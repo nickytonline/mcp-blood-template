@@ -1,5 +1,13 @@
 namespace template
 
+priv fn duplicate_header(req: http.Request, name: str) -> bool {
+    let span = req.head.headers
+    let first = http.header_in(req.rx.view_of(), span, name) ?? return false
+    let next = first.off + first.len
+    let rest = std.bytes.Span { off: next, len: span.off + span.len - next }
+    (try http.header_in(req.rx.view_of(), rest, name)).is_ok()
+}
+
 // Only a real initialize request moves Session into Initializing. Modern clients
 // never enter this table. Keep legacy sessions bounded even without DELETE.
 priv struct Legacy {
@@ -15,32 +23,45 @@ priv const MAX_SESSIONS: u64 = 128
 priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64, owner: Principal = Principal {}) -> Option<Legacy> {
     sessions.retain({ item => now - item.last_used < IDLE_NS })
     for i in 0..sessions.len() {
-        if sessions[i].id == id && sessions[i].owner == owner { return .Some(sessions.swap_remove(i) ?? return .None) }
+        if sessions[i].id == id && sessions[i].owner.subject == owner.subject &&
+            sessions[i].owner.client_id == owner.client_id {
+            return .Some(sessions.swap_remove(i) ?? return .None)
+        }
     }
     .None
 }
 
-priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { Resources, Log } {
+priv fn exchange(mut session: mcp.Session, req: http.Request, server: Server, expires_at: i64) -> http.Response
+    needs { Resources, Log, std.sys.Clock, std.sys.Random } fails { StartStream } {
+    let body = req.body_bytes()
     let ask = dispatch(mut session, body)
-    // No subscriptions or progress. A POST yields one JSON reply or an accepted notification.
     let frames = session.take_outbound()
     if frames.is_empty() { return http.Response.empty(202) }
     if frames.len() != 1 { return http.Response.status(500) }
     let frame = frames.pop() ?? return http.Response.status(500)
-    let text = if wire_result(body, frame.bytes.view_of(), ask) is .Some(out) {
+    let stateless = req.header("Mcp-Session-Id").is_none()
+    // Shared extensions run first. Events augments discovery only on modern HTTP.
+    let projected = wire_result(body, frame.bytes.view_of(), ask) ?? frame.bytes
+    let text = if stateless && events.advertise(projected.view_of()) is .Some(out) {
         out.into_str_lossy()
     } else {
-        frame.bytes.into_str_lossy()
+        projected.into_str_lossy()
     }
     let code = (try {
         let error = std.json.Cursor.new(text).field("error")?
         error.field("code")?.as_i64()?
     })
+    if stateless && code is .Ok(-32601) && event_response(server, req, expires_at)? is .Some(answer) { return answer }
     let status: u16 = if code is .Ok(-32700) || code is .Ok(-32600) { 400 } else { 200 }
     http.Response.text(status, move text).with_content_type("application/json")
 }
 
-priv layer HttpApp(server: Server): http.App needs { Authorization, Resources, Log, std.sys.Clock, std.sys.Random } {
+priv service Endpoint {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+    fn handle(mut req: http.Request) -> http.Response fails { StartStream }
+}
+
+priv layer HttpApp(server: Server): Endpoint needs { Authorization, Resources, Log, std.sys.Clock, std.sys.Random } {
     let sessions: std.sync.Shared<std.sync.Mutex<Vec<Legacy>>> = std.sync.Shared.new_mutex<Vec<Legacy>>([])
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -53,7 +74,7 @@ priv layer HttpApp(server: Server): http.App needs { Authorization, Resources, L
         b.add(.Get, "/mcp", 5)?
     }
 
-    fn handle(mut req: http.Request) -> http.Response {
+    fn handle(mut req: http.Request) -> http.Response fails { StartStream } {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         if req.route_id() == 0 {
             return http.Response.ok(r#"{"status":"ok"}"#).with_content_type("application/json")
@@ -90,7 +111,8 @@ priv layer HttpApp(server: Server): http.App needs { Authorization, Resources, L
                 return http.Response.status(415)
             }
         }
-        if req.header("MCP-Protocol-Version") is .Some(version) && mcp.Version.parse(version).is_none() {
+        if req.header("MCP-Protocol-Version") is .Some(version) && mcp.Version.parse(version).is_none() &&
+            !is_modern_event(req) {
             return http.Response.status(400)
         }
         let now = std.sys.Clock.now()
@@ -99,14 +121,14 @@ priv layer HttpApp(server: Server): http.App needs { Authorization, Resources, L
                 take_session(mut items, id, now, owner)
             }) ?? return http.Response.status(404)
             if deleting { return http.Response.no_content() }
-            let answer = exchange(mut entry.session, req.body_bytes())
+            let answer = exchange(mut entry.session, req, server, owner.expires_at)?
             entry.last_used = now
             std.sync.Shared.with_mutex(sessions, { mut items => items.push(move entry) })
             return answer
         }
         if deleting { return http.Response.status(400) }
         let session = new_session(server) ?? return http.Response.status(500)
-        let answer = exchange(mut session, req.body_bytes())
+        let answer = exchange(mut session, req, server, owner.expires_at)?
         if session.phase() is .Initializing {
             let id = std.enc.hex_str(std.sys.Random.bytes(24) ?? return http.Response.status(500))
             let entry = Legacy { id: id.clone(), owner, last_used: now, session }
@@ -124,7 +146,7 @@ priv layer HttpApp(server: Server): http.App needs { Authorization, Resources, L
 }
 
 priv fn serve_http(config: Config)
-    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, Log }
+    needs { Endpoint, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, Log }
     fails { std.sys.IoError, http.RouteConflict } {
     let addr = if config.host == "0.0.0.0" { http.ANY_ADDR } else { http.LOOPBACK }
     let listener = http.listen_on(addr, config.port)?
@@ -132,6 +154,6 @@ priv fn serve_http(config: Config)
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     Log.write("info", "Listening on http://${config.host}:${config.port}/mcp", .None)
-    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+    serve_streams(listener, signals)?
     Log.write("info", "Server stopped", .None)
 }

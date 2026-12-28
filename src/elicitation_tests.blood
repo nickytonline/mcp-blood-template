@@ -8,7 +8,7 @@ test "form elicitation asks for non-sensitive input without a legacy session" {
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
-        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server)
+        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server), Buffered
     } {
         let response = http.call(.Post, "/mcp", JSON_HEADERS, ASK)
         assert response.status == 200 && response.header("Mcp-Session-Id").is_none()
@@ -23,7 +23,7 @@ test "OAuth gates both the form request and its retry without trusting posted in
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
         BundledResources(bundle), StderrLog(config), http.Client.Stub(.empty()),
-        OAuthAccess(test_oauth()), HttpApp(server)
+        OAuthAccess(test_oauth()), HttpApp(server), Buffered
     } {
         let retry = ASK.replace(r#""ask""#, r#""retry""#).replace(
             r#""arguments":{}"#, r#""inputResponses":{"message":{"action":"accept","content":{"message":"secret sample"}}}"#,
@@ -48,7 +48,7 @@ test "stdio resynchronizes after an oversized request and rejects invalid argume
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     server.config.max_message_bytes = 512
     let session = new_session(server)?
-    provide { std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
         let invalid = ASK.replace(r#""arguments":{}"#, r#""arguments":{"message":"wrong field"}"#)
         std.sys.Stdio.Capture.feed_text("$ASK$ASK$ASK\n$invalid\n$ASK")
         serve_stdio(mut session)?

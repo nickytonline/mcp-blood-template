@@ -46,7 +46,7 @@ priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         },
         "required":["uri","frontmatter","resources"]
     }"#)?
-    [
+    let tools = [
         mcp.Tool.new("echo", "Echo back the provided message.", move echo_input)
             .with_title("Echo")
             .with_output_schema(move echo_output)
@@ -57,10 +57,12 @@ priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             .with_output_schema(move manifest_output)
             .with_annotations(read_only()),
     ]
+    lab_tools(mut tools)?
+    tools
 }
 
 priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
-    needs { Resources } fails { std.json.Bad, mcp.Error, UnknownSkill, elicitation.Error } {
+    needs { Resources, std.sys.Clock, std.sys.Random } fails { std.json.Bad, mcp.Error, UnknownSkill, elicitation.Error } {
     match call.name {
         "echo" => {
             let args = call.decode<EchoArgs>()?
@@ -72,11 +74,25 @@ priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.
             let manifest = Resources.manifest(args.name)?
             mcp.Tool.Result.structured(manifest)?
         }
+        "draw_sample" => {
+            let _ = call.decode<DrawArgs>()?
+            let nonce = std.sys.Random.bytes(8) ?? return mcp.Tool.Result.error("Could not draw sample.")
+            let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+            let id = "MCP-$ms-${std.enc.hex_str(nonce)}"
+            mcp.Tool.Result.structured(inspect_sample(id, ms, ms))?
+        }
+        "inspect_sample" => {
+            let args = call.decode<SampleArgs>()?
+            let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+            let drawn = sample_time(args.sample_id) ?? return mcp.Tool.Result.error("Invalid sample ID.")
+            if drawn > ms { return mcp.Tool.Result.error("Sample is from the future.") }
+            mcp.Tool.Result.structured(inspect_sample(args.sample_id, drawn, ms))?
+        }
         _ => mcp.Tool.Result.error("Tool handler unavailable"),
     }
 }
 
-priv fn call_tool(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result needs { Resources, Log } {
+priv fn call_tool(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result needs { Resources, Log, std.sys.Clock, std.sys.Random } {
     let result = execute(call, request, mut ask) catch {
         elicitation.Error.Unsupported => mcp.Tool.Result.error("This tool requires a 2026-07-28 client with form elicitation support."),
         elicitation.Error.InvalidResponse => mcp.Tool.Result.error("Expected an elicitation response"),

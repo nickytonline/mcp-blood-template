@@ -152,12 +152,13 @@ test "discovery, tool schemas, annotations, errors and structured echo" {
         let discovery = modern(port, "server/discover")?
         assert discovery.get("supportedVersions")?.encode() == r#"["2026-07-28","2025-11-25","2025-06-18"]"#
         let capabilities = discovery.get("capabilities")?
+        assert capabilities.get("extensions")?.get("io.modelcontextprotocol/events")?.is_object()
         let extension = capabilities.get("extensions")?.get("io.modelcontextprotocol/skills")?
         assert extension.get("directoryRead")?.as_bool() == .Some(true)
         assert capabilities.get("resources")?.is_object()
         assert discovery.get("instructions")?.as_str() is .Some(text) && text.contains(SKILL)
         let tools = modern(port, "tools/list")?.get("tools")?
-        assert tools.len() == 3
+        assert tools.len() == 5
         let _ = find_item(tools, "name", "elicit_echo")?
         let echo = find_item(tools, "name", "echo")?
         let _ = find_item(tools, "name", "skill_manifest")?
@@ -227,6 +228,7 @@ priv fn initialize(port: u16, version: str) -> Vec<str>
     let reply = request(port, "POST", "/mcp", 200, init)?
     let result = std.json.Value.parse(reply.body)?.get("result")?
     assert result.get("protocolVersion")?.as_str() == .Some(version.clone())
+    assert (try result.get("capabilities")?.get("extensions")).is_err()
     let id = reply_header(reply, "Mcp-Session-Id") ?? ""
     assert !id.is_empty()
     let headers: Vec<str> = ["Mcp-Session-Id: $id", "MCP-Protocol-Version: $version"]
@@ -242,6 +244,8 @@ test "both 2025 revisions negotiate, call tools and reject deleted sessions" {
         defer stop(move child)
         for version in ["2025-11-25", "2025-06-18"] {
             let headers = initialize(port, version)?
+            let no_events = request(port, "POST", "/mcp", 200, rpc("events/list", "", false), headers)?
+            assert rpc_error(no_events)? == -32601
             let fields = "\"name\":\"echo\",\"arguments\":{\"message\":\"$version\"}"
             let call = rpc("tools/call", fields, false)
             let reply = request(port, "POST", "/mcp", 200, call, headers)?

@@ -5,7 +5,7 @@ priv fn serve(config: Config)
         Log, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock,
         std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Env
     }
-    fails { InvalidConfig, BadWidget, BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
+    fails { InvalidConfig, BadWidget, BadSkill, std.json.Bad, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
     let bundle = load_bundle(config.skills_dir)?
     let server = register_server(config, mut bundle)?
     let access: Option<OAuthConfig> = if config.stdio { .None } else { load_oauth()? }
@@ -46,6 +46,7 @@ pub fn main() -> u8 {
             } catch {
                 InvalidConfig { message } => Log.write("error", message, .None),
                 BadWidget { message } => Log.write("error", message, .None),
+                std.json.Bad { .. } => Log.write("error", "Invalid built-in event schema", .None),
                 BadSkill { message } => Log.write("error", message, .None),
                 std.sys.IoError { kind, path } => Log.write("error", "I/O failure $kind ($path)", .None),
                 mcp.Error { message, .. } => Log.write("error", message, .None),

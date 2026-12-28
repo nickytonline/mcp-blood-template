@@ -28,7 +28,7 @@ test "directory snapshots include only direct children, empty folders and encode
 }
 
 test "no extension for an empty catalog, even with a widget" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("/ui")?
         std.sys.Fs.write("/ui/echo.html", std.bytes.of_str("<p>Echo</p>"))?
         let config = Config { widgets_dir: .Some("/ui") }

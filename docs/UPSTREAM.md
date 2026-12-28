@@ -53,3 +53,11 @@ Blood 0.0.25 [Tool and Resource.Contents](https://github.com/anomalyco/blood/blo
 Request an optional validated metadata object on tool declarations, resource declarations and resource contents. Preserve it through Catalog encoding and resource replies in both protocol eras. A round-trip test should keep a tool's annotations, its UI pointer and namespaced application metadata intact.
 
 Until then [apps.blood](../src/apps.blood) uses `std.json.Cursor` on outbound catalog replies to add only a missing `_meta` to a tool with an actual UI file. Both HTTP and the [stdio runner](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/stdio/runner.blood) use it. The stdio layer depends on one complete frame per protected write in this release. The helper skips tools with existing metadata. Switch to the native field and remove the adapter when upgrading. The example inlines its assets and requests no external origins or device permissions.
+
+## Events adapter in this branch
+
+The [Events beta](https://github.com/modelcontextprotocol/ext-events/blob/537c03d/specification/beta/events/events.mdx) needs custom method registration plus a way to tie a stream of notifications to a live request. Blood's `mcp.Event` is an internal dispatch enum. It has no `events/list`, `events/poll` or `events/stream` variants.
+
+The HTTP adapter calls `Session.feed` first and only claims recognized modern Events requests after `-32601`. The local package uses `pkg/jsonrpc` for envelopes. A generic extension registry would remove the need to recover that rejected request, patch the discovery response, and supply `serverInfo` explicitly. The stdio runner needs an equivalent request hook and cancellation-aware notification delivery to support Events there.
+
+One encoding detail matters for extensions. On 0.0.25, `@std.Json(rename_all: "camelCase")` encodes a field called `_meta` as `meta`. Use `@std.Json(rename: "_meta")` on the field. The package tests check the spelling and preserve both numeric and string subscription IDs.

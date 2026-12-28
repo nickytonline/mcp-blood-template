@@ -109,7 +109,9 @@ priv fn check_access(config: OAuthConfig, info: TokenInfo, now: i64) -> Principa
     if subject.is_empty() || client_id.is_empty() { fail invalid }
     let scopes = info.scope ?? ""
     for scope in scopes.split(" ") {
-        if scope == config.scope { return Principal { subject: subject.clone(), client_id: client_id.clone() } }
+        if scope == config.scope {
+            return Principal { expires_at: info.exp ?? 0, subject: subject.clone(), client_id: client_id.clone() }
+        }
     }
     fail challenge(config, 403, "insufficient_scope")
 }
@@ -163,14 +165,6 @@ priv fn valid_bearer(token: str) -> bool {
     !token.is_empty()
 }
 
-priv fn duplicate_authorization(req: http.Request) -> bool {
-    let span = req.head.headers
-    let first = http.header_in(req.rx.view_of(), span, "Authorization") ?? return false
-    let next = first.off + first.len
-    let rest = std.bytes.Span { off: next, len: span.off + span.len - next }
-    (try http.header_in(req.rx.view_of(), rest, "Authorization")).is_ok()
-}
-
 priv layer OAuthAccess(config: OAuthConfig): Authorization needs { http.Client, std.sys.Clock } {
     fn metadata() -> http.Response {
         let doc = ResourceMetadata {
@@ -184,7 +178,7 @@ priv layer OAuthAccess(config: OAuthConfig): Authorization needs { http.Client, 
     }
 
     fn authorize(req: http.Request) -> Principal fails { http.Answered } {
-        if req.query().len() != 0 || duplicate_authorization(req) {
+        if req.query().len() != 0 || duplicate_header(req, "Authorization") {
             fail challenge(config, 400, "invalid_request")
         }
         if req.header("Authorization").is_none() { fail challenge(config, 401, "") }

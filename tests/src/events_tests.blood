@@ -1,0 +1,135 @@
+namespace transport
+
+priv const EVENT_VERSION: str = "MCP-Protocol-Version: 2026-07-28"
+priv const PULSE_NAME: str = "Mcp-Name: lab.pulse"
+priv const PULSE_FIELDS: str = r#""name":"lab.pulse""#
+
+priv fn rpc_error(reply: Reply) -> i64 fails { NotFound, std.json.Bad } {
+    let frame = std.json.Value.parse(reply.body)?
+    frame.get("error")?.get("code")?.as_i64() ?? fail NotFound {}
+}
+
+test "HTTP Events discovery and routing enforce modern metadata, mirrored names and typed arguments" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let listing = request(port, "POST", "/mcp", 200, rpc("events/list"), [EVENT_VERSION, "Mcp-Method: events/list"])?
+        let result = std.json.Value.parse(listing.body)?.get("result")?
+        assert result.get("resultType")?.as_str() is .Some("complete")
+        assert result.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?.get("name")?.as_str() is .Some("e2e")
+        let names = result.get("events")?
+        assert names.len() == 2
+        let pulse = find_item(names, "name", "lab.pulse")?
+        assert pulse.get("delivery")?.encode() == r#"["poll","push"]"#
+        assert pulse.get("inputSchema")?.get("properties")?.get("everySeconds")?.get("minimum")?.as_u64() is .Some(1)
+        let method = "Mcp-Method: events/poll"
+        let poll = rpc("events/poll", PULSE_FIELDS)
+        let bad_headers: Vec<Vec<str>> = [
+            [EVENT_VERSION, method.clone()],
+            [method.clone(), PULSE_NAME],
+            [EVENT_VERSION, PULSE_NAME],
+            ["MCP-Protocol-Version: invalid", method.clone(), PULSE_NAME],
+            [EVENT_VERSION, "Mcp-Method: events/list", PULSE_NAME],
+            [EVENT_VERSION, method.clone(), "Mcp-Name: lab.sample_ready"],
+            [EVENT_VERSION, method.clone(), PULSE_NAME, "Mcp-Name: other"],
+            [EVENT_VERSION, method.clone(), "Mcp-Name: =?base64?%%%?="],
+        ]
+        for headers in bad_headers {
+            assert rpc_error(request(port, "POST", "/mcp", 400, poll, headers)?)? == -32020
+        }
+        let encoded = "Mcp-Name: =?base64?${std.enc.base64_str("lab.pulse", .Standard)}?="
+        let initial = request(port, "POST", "/mcp", 200, poll, [EVENT_VERSION, method.clone(), encoded])?
+        assert reply_header(initial, "Mcp-Session-Id").is_none()
+        let batch = std.json.Value.parse(initial.body)?.get("result")?
+        assert batch.get("events")?.len() == 0 && batch.get("cursor")?.is_str()
+        assert batch.get("truncated")?.as_bool() is .Some(false)
+        let unknown = rpc("events/poll", r#""name":"unknown""#)
+        let bad = request(port, "POST", "/mcp", 200, unknown, [EVENT_VERSION, method.clone(), "Mcp-Name: unknown"])?
+        assert rpc_error(bad)? == -32023
+        for fields in [
+            r#""maxEvents":0"#, r#""maxAgeMs":-1"#, r#""cursor":"foreign""#,
+            r#""arguments":{"everySeconds":0}"#, r#""arguments":null"#,
+        ] {
+            let body = rpc("events/poll", "$PULSE_FIELDS,$fields")
+            let reply = request(port, "POST", "/mcp", 200, body, [EVENT_VERSION, method.clone(), PULSE_NAME])?
+            assert rpc_error(reply)? == -32602
+        }
+        let webhook = rpc("events/subscribe", PULSE_FIELDS)
+        let rejected = request(port, "POST", "/mcp", 200, webhook, [EVENT_VERSION, "Mcp-Method: events/subscribe", PULSE_NAME])?
+        assert rpc_error(rejected)? == -32026
+        let error = std.json.Value.parse(rejected.body)?.get("error")?
+        assert error.get("data")?.get("value")?.as_str() is .Some("webhook")
+        let malformed = r#"{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+        assert rpc_error(request(port, "POST", "/mcp", 200, malformed, [EVENT_VERSION, "Mcp-Method: events/list"])?)? == -32602
+    }
+}
+
+priv fn listen(port: u16, name: str, fields: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    cmd.timeout_ns = 8_000_000_000
+    cmd.args = [
+        "-q", "--noproxy", "*", "--max-time", "7", "-sSfN", "-H", "Content-Type: application/json",
+        "-H", "Accept: text/event-stream, application/json", "-H", EVENT_VERSION, "-H", "Mcp-Method: events/stream",
+        "-H", "Mcp-Name: $name", "--data-binary", rpc("events/stream", fields), "http://127.0.0.1:$port/mcp",
+    ]
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+priv fn read_event(mut client: std.sys.IoChild, mut buffer: std.bytes.Bytes, kind: str) -> std.json.Value
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, NotFound } {
+    for _ in 0..16 {
+        let _ = client.read_stdout_within(mut buffer, 3_000_000_000)?
+        let text = buffer.to_str()?
+        let parts = text.split("\n\n")
+        for i in 0..(parts.len() - 1) {
+            for line in parts[i].lines() {
+                let data = std.text.strip_prefix(line, "data: ") ?? continue
+                let frame = std.json.Value.parse(data)?
+                if frame.get("method")?.as_str() is .Some(method) && method == "notifications/events/$kind" {
+                    return frame.get("params")?
+                }
+            }
+        }
+    }
+    fail NotFound {}
+}
+
+test "concurrent push streams deliver correlated events and heartbeats while HTTP stays responsive" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let client = listen(port, "lab.pulse", PULSE_FIELDS)?
+        defer std.sys.IoChild.abort(move client)
+        let buffer = std.bytes.Bytes.new()
+        let active = read_event(mut client, mut buffer, "active")?
+        assert active.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
+        assert active.get("heartbeatMs")?.as_u64() is .Some(30_000)
+        let drawn = modern(port, "tools/call", r#""name":"draw_sample","arguments":{}"#)?.get("structuredContent")?
+        assert drawn.get("status")?.as_str() is .Some("pending")
+        assert drawn.get("bloodType")?.as_str() is .Some("MCP")
+        let id = drawn.get("sampleId")?.encode()
+        let args = "\"arguments\":{\"sampleId\":$id}"
+        let sample = listen(port, "lab.sample_ready", "\"name\":\"lab.sample_ready\",\"heartbeatMs\":1000,$args")?
+        let pending = std.bytes.Bytes.new()
+        defer std.sys.IoChild.abort(move sample)
+        let delivered = read_event(mut client, mut buffer, "event")?
+        assert delivered.get("name")?.as_str() is .Some("lab.pulse")
+        assert delivered.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
+        assert delivered.get("cursor")? != active.get("cursor")?
+        let from = active.get("cursor")?.encode()
+        let resume = rpc("events/poll", "$PULSE_FIELDS,\"cursor\":$from,\"maxEvents\":1")
+        let page = request(port, "POST", "/mcp", 200, resume, [EVENT_VERSION, "Mcp-Method: events/poll", PULSE_NAME])?
+        let replay = std.json.Value.parse(page.body)?.get("result")?.get("events")?.at(0)?
+        assert replay.get("eventId")? == delivered.get("eventId")?
+        assert replay.get("data")? == delivered.get("data")?
+        let heartbeat = read_event(mut sample, mut pending, "heartbeat")?
+        assert heartbeat.get("cursor")?.is_str()
+        assert heartbeat.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
+        let checked = modern(port, "tools/call", "\"name\":\"inspect_sample\",$args")?
+        assert checked.get("structuredContent")? == drawn
+        let _ = request(port, "GET", "/health", 200)?
+    }
+}

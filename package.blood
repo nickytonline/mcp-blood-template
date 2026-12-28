@@ -7,6 +7,8 @@ Package {
         Dep { name: "elicitation", source: .Path { path: "pkg/elicitation" }, caps: [] }
         Dep { name: "mcpskills", source: .Path { path: "pkg/skills" }, caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "events", source: .Path { path: "pkg/events" }, caps: [] }
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

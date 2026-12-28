@@ -27,7 +27,7 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build -o server
-      - name: Test the compiled server over HTTP and stdio
+      - name: Test HTTP, live Events subscriptions and stdio
         working-directory: tests
         run: |
           blood check
@@ -41,7 +41,7 @@ jobs:
       - run: npm --prefix widgets run check
       - run: widgets/node_modules/.bin/playwright install --with-deps --only-shell chromium
       - run: npm --prefix widgets test
-      - name: Test OAuth with CIMD and sandboxed MCP Apps over HTTPS
+      - name: Test OAuth with CIMD, Events and sandboxed MCP Apps over HTTPS
         run: |
           sh scripts/oauth-demo.sh up
           sh scripts/oauth-demo.sh test

@@ -110,3 +110,55 @@ test("public discovery, code + PKCE, refresh, revocation and public HTML", async
   expect(after.status).toBe(200);
   expect((await after.text()) === html).toBe(true);
 });
+
+test("OAuth protects event discovery and live delivery while the iframe remains public", async ({ page }) => {
+  function events(method: "events/list" | "events/stream", token?: string) {
+    const stream = method === "events/stream";
+    return fetch(server + "/mcp", {
+      method: "POST",
+      signal: AbortSignal.timeout(8_000),
+      headers: {
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+        ...(stream ? { "Mcp-Name": "lab.pulse" } : {}),
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: "live", method, params: {
+          ...(stream ? { name: "lab.pulse" } : {}),
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+  }
+
+  expect((await events("events/list")).status).toBe(401);
+  expect((await events("events/stream")).status).toBe(401);
+  const session = await login(page);
+  const listing = await events("events/list", session.access_token);
+  expect((await listing.json()).result.events).toContainEqual(expect.objectContaining({ name: "lab.pulse" }));
+  const res = await events("events/stream", session.access_token);
+  expect(res.headers.get("content-type")).toContain("text/event-stream");
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    let text = "";
+    while (!text.includes("notifications/events/event") || !text.endsWith("\n\n")) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("Early end of stream");
+      text += value;
+    }
+    const frames = text.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    expect(frames[0].method).toBe("notifications/events/active");
+    expect(frames[1].params._meta["io.modelcontextprotocol/subscriptionId"]).toBe("live");
+    expect((await fetch(server + "/widgets/echo.html")).status).toBe(200);
+  } finally {
+    await reader.cancel();
+  }
+  await session.revoke(session.access_token);
+  expect((await events("events/stream", session.access_token)).status).toBe(401);
+});

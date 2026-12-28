@@ -1,0 +1,90 @@
+namespace template
+
+priv fn event_meta() -> events.ServerMeta {
+    events.ServerMeta { server: mcp.Implementation { name: "test", version: "0.1" } }
+}
+
+test "poll bootstrap, ordered pages, overlapping filters, quiet progress and replay limits" {
+    let sub = events.Subscription { name: PULSE, max_events: 2 }
+    let start = poll_events(sub, event_meta(), 1_500)?
+    assert start.events.is_empty() && !start.has_more && !start.truncated
+    sub.cursor = .Some(start.cursor)
+    let first = poll_events(sub, event_meta(), 5_100)?
+    assert first.has_more && first.events.len() == 2 && first.next_poll_ms == 0
+    assert first.events[0].timestamp == "1970-01-01T00:00:02Z"
+    assert first.events[1].data.get("unixSeconds")?.as_u64() is .Some(3)
+    let replay = poll_events(sub, event_meta(), 5_100)?
+    assert replay.events[0].event_id == first.events[0].event_id
+    sub.cursor = .Some(first.cursor)
+    let next = poll_events(sub, event_meta(), 5_100)?
+    assert !next.has_more && next.events.len() == 2 && next.events[0].event_id == "pulse-4"
+    sub.cursor = .Some(next.cursor.clone())
+    let quiet = poll_events(sub, event_meta(), 5_500)?
+    assert quiet.events.is_empty() && quiet.cursor != next.cursor
+    sub.max_age_ms = 1_000
+    let gap = poll_events(sub, event_meta(), 9_100)?
+    assert gap.truncated && gap.events.len() == 1 && gap.events[0].event_id == "pulse-9"
+    sub.arguments = .Some(std.json.Value.parse(r#"{"everySeconds":2}"#)?)
+    assert (try poll_events(sub, event_meta(), 5_500)).is_err()
+    sub.cursor = .None
+    sub.max_age_ms = 10_000
+    sub.cursor = .Some(poll_events(sub, event_meta(), 1_500)?.cursor)
+    let filtered = poll_events(sub, event_meta(), 5_500)?
+    assert filtered.events.len() == 2 && filtered.events[1].event_id == "pulse-4"
+    assert filtered.events[0].event_id == first.events[0].event_id
+}
+
+test "drawn handle yields one matching result at the deadline and never backfills on a fresh subscription" {
+    let id = "MCP-1234-0123456789abcdef"
+    assert sample_time(id) is .Some(1_234)
+    for bad in ["MCP-1234-zzz", "MCP-0001-0123456789abcdef", "MCP-9999999999999-0123456789abcdef"] {
+        assert sample_time(bad).is_none()
+    }
+    let sub = events.Subscription {
+        name: READY_EVENT,
+        arguments: .Some(std.json.Value.parse(std.json.encode(SampleArgs { sample_id: id.clone() }))?),
+    }
+    let first = poll_events(sub, event_meta(), 1_234)?
+    assert first.events.is_empty()
+    assert inspect_sample(id, 1_234, 21_233).status == "pending"
+    sub.cursor = .Some(first.cursor)
+    let ready = poll_events(sub, event_meta(), 21_234)?
+    assert ready.events.len() == 1 && ready.events[0].name == READY_EVENT
+    assert ready.events[0].data.encode() == std.json.encode(inspect_sample(id, 1_234, 21_234))
+    sub.cursor = .Some(ready.cursor)
+    assert poll_events(sub, event_meta(), 40_000)?.events.is_empty()
+    sub.cursor = .None
+    assert poll_events(sub, event_meta(), 50_000)?.events.is_empty()
+}
+
+test "subscription arguments are checked against the selected source" {
+    for raw in [r#"{"everySeconds":0}"#, r#"{"everySeconds":61}"#, r#"{"unknown":3}"#, "[]"] {
+        let sub = events.Subscription { name: PULSE, arguments: .Some(std.json.Value.parse(raw)?) }
+        assert (try open_feed(sub, 500)).is_err()
+    }
+    let sub = events.Subscription { name: READY_EVENT }
+    assert (try open_feed(sub, 500)).is_err()
+}
+
+test "protected streams rotate on a short lease or earlier expiry and clamp heartbeat requests" {
+    let sub = events.Subscription { name: PULSE, heartbeat_ms: 10 }
+    let stream = open_stream(jsonrpc.Id.int(5), sub, 100_000, 400)?
+    assert stream.heartbeat == 1_000 && stream.expires_at == 130
+    sub.heartbeat_ms = 120_000
+    let short = open_stream(jsonrpc.Id.int(5), sub, 100_000, 102)?
+    assert short.heartbeat == 30_000 && short.expires_at == 102
+    let public = open_stream(jsonrpc.Id.int(5), sub, 100_000, 0)?
+    assert public.expires_at == 0
+}
+
+test "a live stream signals an interrupted clock or an expired replay window" {
+    let stream = open_stream(jsonrpc.Id.int(7), events.Subscription { name: PULSE }, 5_000, 0)?
+    assert !reset_gap(mut stream.feed, 5_500)
+    assert reset_gap(mut stream.feed, 10_000 + RETENTION_MS)
+    assert stream.feed.window.after == 9_999
+    let restarted = std.json.Value.parse(active(stream)?)?.get("params")?
+    assert restarted.get("truncated")?.as_bool() is .Some(true)
+    assert restarted.get("heartbeatMs")?.as_u64() is .Some(30_000)
+    assert reset_gap(mut stream.feed, 500)
+    assert stream.feed.window.after == 500
+}
