@@ -23,7 +23,7 @@ priv struct LogEntry {
     request_id: Option<u64>
 }
 
-priv service Log {
+priv shareable service Log {
     fn write(level: str, message: str, tool: Option<str>)
 }
 

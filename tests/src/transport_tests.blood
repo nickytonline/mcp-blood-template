@@ -19,7 +19,13 @@ priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
 priv fn start(port: u16) -> std.sys.IoChild
     needs { std.sys.Process, std.sys.Net, std.sys.Clock }
     fails { std.sys.IoError } {
-    let child = std.sys.spawn_io(server(port), std.sys.SpawnOptions.piped())?
+    start_configured(port, server(port))?
+}
+
+priv fn start_configured(port: u16, cmd: std.sys.Command) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     errdefer std.sys.IoChild.abort(move child)
     for _ in 0..100 {
         if (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) is .Ok(socket) {

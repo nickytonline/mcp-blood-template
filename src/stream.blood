@@ -27,6 +27,7 @@ priv fn open_stream(id: jsonrpc.Id, sub: events.Subscription, now: u64, expires_
 priv struct Live {
     connection: http.ConnId
     stream: Subscription
+    ready: bool = false
 }
 
 priv fn active(s: Subscription) -> str fails { jsonrpc.Error } {
@@ -38,32 +39,44 @@ priv fn active(s: Subscription) -> str fails { jsonrpc.Error } {
 
 // Socket identity includes a generation, so a reused descriptor never inherits
 // a stream. Only the connection lifetime owns subscription state.
-priv layer Streaming(live: std.sync.Shared<std.sync.Mutex<Vec<Live>>>): http.StreamApp
-    needs { Endpoint, std.sys.Clock, std.sys.Net } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { Endpoint.routes(mut b)? }
-    fn check_head(req: http.Request) -> http.HeadVerdict { http.HeadVerdict.for_head(req.head) }
-    fn handle(id: http.ConnId, mut req: http.Request, date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
-        let response = Endpoint.handle(mut req) catch {
+// Worker completion and response headers happen on different threads.
+// Hold delivery until Exchange.on_send has committed the SSE response.
+priv layer McpWorkers(live: std.sync.Shared<std.sync.Mutex<Vec<Live>>>): http.WorkerHandler
+    needs { Endpoint } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let reply = Endpoint.handle(mut req) catch {
             StartStream { stream } => {
-                let initial = active(stream) ?? {
-                    http.write_response(mut tx, http.Response.status(500), date, close, .Full)
-                    return .Respond
-                }
-                stream.last_sent_ms = std.sys.Clock.now() / 1_000_000
-                std.sync.Shared.with_mutex(live, { mut items => items.push(Live { connection: id, stream }) })
-                http.begin_event_stream(mut tx, 200, date)
-                http.sse_event(mut tx, "message", "", initial)
-                return .StartSse { config: http.SseConfig { max_queue_bytes: 65_536 } }
+                std.sync.Shared.with_mutex(live, { mut items =>
+                    items.push(Live { connection: meta.conn_id, stream })
+                })
+                return .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 65_536 } }
             }
         }
-        let body: http.BodyMode = if req.method() is .Head { .HeadOnly } else { .Full }
-        http.write_response(mut tx, move response, date, close, body)
-        .Respond
+        .Reply(move reply)
     }
-    fn on_stream_close(id: http.ConnId, _reason: http.StreamCloseReason) {
-        std.sync.Shared.with_mutex(live, { mut items => items.retain({ item => item.connection != id }) })
+}
+
+priv layer Streaming(live: std.sync.Shared<std.sync.Mutex<Vec<Live>>>): http.Exchange needs { Endpoint } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { Endpoint.routes(mut b)? }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        // Public routes stay on the reactor. Protected work must not fall back
+        // to synchronous introspection if the worker lane is unavailable.
+        if req.route_id() == 1 || req.route_id() == 2 || req.route_id() == 5 {
+            return .Reply(http.Response.status(503))
+        }
+        .Reply(Endpoint.handle(mut req) ?? http.Response.status(500))
     }
-    fn on_upgrade_detach(move detached: http.DetachedConn) { http.DetachedConn.close(move detached) }
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if meta.route_id != 1 || head.status != 200 { return }
+        std.sync.Shared.with_mutex(live, { mut items =>
+            for i in 0..items.len() {
+                if items[i].connection == meta.conn_id { items[i].ready = true }
+            }
+        })
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        std.sync.Shared.with_mutex(live, { mut items => items.retain({ item => item.connection != meta.conn_id }) })
+    }
 }
 
 priv fn push(mut reactor: http.Reactor, sockets: http.SocketTransport, connection: http.ConnId, text: str, ms: u64) -> bool
@@ -85,6 +98,11 @@ priv fn reset_gap(mut feed: Feed, wall: u64) -> bool {
 priv fn send_due(mut s: Subscription, conn: http.ConnId, mut reactor: http.Reactor, sockets: http.SocketTransport,
                  ms: u64, wall: u64, stopping: bool) -> bool needs { std.sys.Net, std.sys.Poll } {
     if !reactor.is_stream_alive(conn) { return false }
+    if s.last_sent_ms == 0 {
+        let initial = active(s) ?? return false
+        if !push(mut reactor, sockets, conn, initial, ms) { return false }
+        s.last_sent_ms = ms
+    }
     if stopping || (s.expires_at > 0 && wall / 1_000 >= s.expires_at.to_u64()) {
         let out = std.bytes.Bytes.new()
         jsonrpc.encode_result_into(s.meta.id, events.Complete { _meta: s.meta.clone() }, mut out)
@@ -121,35 +139,66 @@ priv fn send_due(mut s: Subscription, conn: http.ConnId, mut reactor: http.React
 }
 
 priv fn serve_streams(listener: std.os.Fd, signals: std.sys.SignalWatcher)
-    needs { Endpoint, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
+    needs { Endpoint, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, http.SseHub, http.PipeLane }
     fails { std.sys.IoError, http.RouteConflict } {
     let live = std.sync.Shared.new_mutex<Vec<Live>>([])
     defer std.sync.Shared.release_mutex(move live)
-    provide { Streaming(live) } {
-        let router = http.compile_stream_app()?
-        let options = http.ServeOptions { tick_ms: .Some(100) }
-        let (cycle, reactor, sockets) = http.SignalCycle.open(listener, signals, options)?
-        defer { cycle.close(mut reactor); reactor.close_sockets(sockets) }
-        while !reactor.is_drained() && !std.tasks.scope_cancelled() {
-            // SignalCycle.begin drains SSE sockets immediately. Take the wait
-            // explicitly so the terminal JSON-RPC result can be queued first.
-            reactor.wait_until(std.sys.Clock.now() / 1_000_000, options.tick_ms)?
-            let time = std.sys.Clock.wall()
-            let now = http.Now { ms: std.sys.Clock.now() / 1_000_000, date: http.date_header(time) }
-            let stopping = !reactor.is_draining() && std.sys.Signals.try_recv(signals)? is .Some(_)
-            if !stopping { reactor.dispatch_stream_service_sockets(sockets, router, now)? }
-            if stopping || cycle.due(reactor, now.ms).is_some() {
-                let wall = time.ns.to_u64() / 1_000_000
-                std.sync.Shared.with_mutex(live, { mut items =>
-                    for i in 0..items.len() {
-                        let conn = items[i].connection
-                        let keep = send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall, stopping)
-                        if !keep && !stopping { let _ = reactor.close_stream_sockets(sockets, conn) }
-                    }
-                })
+    provide { McpWorkers(live), Streaming(live) } {
+        let config = http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 16 } }
+        let pool = http.WorkerPool.new(config) ?? fail std.sys.io(std.sys.IoKind.Invalid, "HTTP worker limit")
+        defer pool.release()
+        scope {
+            let workers = fork { pool.run() }
+            defer { pool.close(); workers.join_ok() }
+            provide { http.WorkerLane.FromPool(pool) } {
+                run_reactor(listener, signals, live)?
             }
-            let action: http.TickAction = if stopping { .Stop } else { .Continue }
-            cycle.end(mut reactor, mut sockets, now, action)
         }
+    }
+}
+
+priv fn run_reactor(listener: std.os.Fd, signals: std.sys.SignalWatcher,
+                    live: std.sync.Shared<std.sync.Mutex<Vec<Live>>>)
+    needs { http.Exchange, http.WorkerLane, http.PipeLane, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let router = http.compile_exchange()?
+    let session = http.ExchangeSession.new()
+    defer session.close()
+    let options = http.ServeOptions { tick_ms: .Some(100) }
+    let (cycle, reactor, sockets) = http.SignalCycle.open(listener, signals, options)?
+    let id = reactor.id()
+    defer {
+        reactor.release_pipe_lane()
+        cycle.close(mut reactor)
+        reactor.close_sockets(sockets)
+        http.WorkerLane.release_reactor(id)
+        http.SseHub.release_reactor(id)
+    }
+    if !http.WorkerLane.claim_reactor(id, http.OffloadWake.from_waker(reactor.waker()?)) {
+        fail std.sys.io(std.sys.IoKind.Invalid, "HTTP worker lane is unavailable")
+    }
+    while !reactor.is_drained() && !std.tasks.scope_cancelled() {
+        // SignalCycle.begin drains SSE sockets immediately. Take the wait
+        // explicitly so the terminal JSON-RPC result can be queued first.
+        reactor.wait_until(std.sys.Clock.now() / 1_000_000, options.tick_ms)?
+        let time = std.sys.Clock.wall()
+        let now = http.Now { ms: std.sys.Clock.now() / 1_000_000, date: http.date_header(time) }
+        let stopping = !reactor.is_draining() && std.sys.Signals.try_recv(signals)? is .Some(_)
+        if !stopping { reactor.dispatch_exchange_sockets(sockets, router, session, now)? }
+        if stopping || cycle.due(reactor, now.ms).is_some() {
+            let wall = time.ns.to_u64() / 1_000_000
+            std.sync.Shared.with_mutex(live, { mut items =>
+                // A client may disconnect before its worker finishes.
+                items.retain({ item => reactor.is_stream_alive(item.connection) })
+                for i in 0..items.len() {
+                    if !items[i].ready { continue }
+                    let conn = items[i].connection
+                    let keep = send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall, stopping)
+                    if !keep && !stopping { let _ = reactor.close_stream_sockets(sockets, conn) }
+                }
+            })
+        }
+        let action: http.TickAction = if stopping { .Stop } else { .Continue }
+        cycle.end(mut reactor, mut sockets, now, action)
     }
 }

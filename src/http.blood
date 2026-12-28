@@ -58,7 +58,7 @@ priv fn exchange(mut session: mcp.Session, req: http.Request, server: Server, ex
     http.Response.text(status, move text).with_content_type("application/json")
 }
 
-priv service Endpoint {
+priv shareable service Endpoint {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     fn handle(mut req: http.Request) -> http.Response fails { StartStream }
 }
@@ -68,12 +68,12 @@ priv layer HttpApp(server: Server): Endpoint needs { Authorization, Uptime, Reso
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", 0)?
-        b.add(.Post, "/mcp", 1)?
-        b.add(.Delete, "/mcp", 2)?
+        b.add_with_plan(.Post, "/mcp", 1, .Worker {})?
+        b.add_with_plan(.Delete, "/mcp", 2, .Worker {})?
         b.add(.Get, "/widgets/{file}", 3)?
         b.add(.Get, "/.well-known/oauth-protected-resource/mcp", 4)?
         b.add(.Get, "/.well-known/oauth-protected-resource", 6)?
-        b.add(.Get, "/mcp", 5)?
+        b.add_with_plan(.Get, "/mcp", 5, .Worker {})?
     }
 
     fn handle(mut req: http.Request) -> http.Response fails { StartStream } {
@@ -114,24 +114,28 @@ priv layer HttpApp(server: Server): Endpoint needs { Authorization, Uptime, Reso
             }
         }
         if !deleting && header_error(req) is .Some(error) { return error }
-        let now = std.sys.Clock.now()
         if req.header("Mcp-Session-Id") is .Some(id) {
-            let entry = std.sync.Shared.with_mutex(sessions, { mut items =>
-                take_session(mut items, id, now, owner)
-            }) ?? return http.Response.status(404)
-            if deleting { return http.Response.no_content() }
-            let answer = exchange(mut entry.session, req, server, owner.expires_at)?
-            entry.last_used = now
-            std.sync.Shared.with_mutex(sessions, { mut items => items.push(move entry) })
-            return answer
+            // Authorization has finished. Keep the legacy session visible to
+            // concurrent calls by taking and returning it under the same lock.
+            // Only stateless requests can start streams.
+            return std.sync.Shared.with_mutex(sessions, { mut items =>
+                let now = std.sys.Clock.now()
+                let entry = take_session(mut items, id, now, owner) ?? return http.Response.status(404)
+                if deleting { return http.Response.no_content() }
+                let answer = exchange(mut entry.session, req, server, owner.expires_at) ?? http.Response.status(500)
+                entry.last_used = now
+                items.push(move entry)
+                answer
+            })
         }
         if deleting { return http.Response.status(400) }
         let session = new_session(server) ?? return http.Response.status(500)
         let answer = exchange(mut session, req, server, owner.expires_at)?
         if session.phase() is .Initializing {
             let id = std.enc.hex_str(std.sys.Random.bytes(24) ?? return http.Response.status(500))
-            let entry = Legacy { id: id.clone(), owner, last_used: now, session }
             let stored = std.sync.Shared.with_mutex(sessions, { mut items =>
+                let now = std.sys.Clock.now()
+                let entry = Legacy { id: id.clone(), owner, last_used: now, session }
                 items.retain({ item => now - item.last_used < IDLE_NS })
                 if items.len() >= MAX_SESSIONS { return false }
                 items.push(move entry)
@@ -145,7 +149,7 @@ priv layer HttpApp(server: Server): Endpoint needs { Authorization, Uptime, Reso
 }
 
 priv fn serve_http(config: Config)
-    needs { Endpoint, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, Log }
+    needs { Endpoint, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, http.SseHub, http.PipeLane, Log }
     fails { std.sys.IoError, http.RouteConflict } {
     let addr = if config.host == "0.0.0.0" { http.ANY_ADDR } else { http.LOOPBACK }
     let listener = http.listen_on(addr, config.port)?

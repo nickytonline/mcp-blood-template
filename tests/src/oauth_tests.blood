@@ -1,0 +1,48 @@
+namespace transport
+
+test "a pending OAuth introspection cannot stall public HTTP routes" {
+    provide { std.sys.Host } {
+        // A loopback issuer accepts the TCP connection but holds the TLS
+        // handshake open until both public requests have been served.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let issuer = "https://localhost:${std.sys.Net.local_port(listener)?}"
+        let port = free_port()?
+        let cmd = server(port)
+        let env = cmd.env.take() ?? []
+        for value in ["MCP_AUTH=oauth", "MCP_PUBLIC_URL=https://localhost:3200/mcp",
+            "OAUTH_ISSUER=$issuer", "OAUTH_INTROSPECTION_URL=$issuer/introspect",
+            "OAUTH_CLIENT_ID=fixture", "OAUTH_CLIENT_SECRET=fixture"] {
+            env.push(value.clone())
+        }
+        cmd.env = .Some(move env)
+        let child = start_configured(port, cmd)?
+        defer stop(move child)
+        let curl = std.sys.command("curl")
+        curl.args = [
+            "-q", "--noproxy", "*", "--max-time", "6", "-sS", "-H", "Content-Type: application/json",
+            "-H", "Authorization: Bearer fixture", "-H", EVENT_VERSION, "-H", "Mcp-Method: tools/list",
+            "--data-binary", rpc("tools/list"), "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:$port/mcp",
+        ]
+        let client = std.sys.spawn_io(curl, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move client)
+        let poll = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poll) }
+        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        assert std.sys.Poll.wait(mut poll, mut events, .Some(3_000_000_000))? > 0
+        let peer = std.sys.Net.accept(listener)?
+        {
+            defer std.sys.Net.close_quiet(move peer)
+            let start_ns = std.sys.Clock.now()
+            let health = request(port, "GET", "/health", 200)?
+            assert health.body == r#"{"status":"ok"}"#
+            let _ = request(port, "GET", "/widgets/pulse.html", 200)?
+            assert std.sys.Clock.now() - start_ns < 2_000_000_000
+            assert client.try_wait()?.is_none()
+        }
+        let result = std.bytes.Bytes.new()
+        let _ = client.read_stdout_within(mut result, 3_000_000_000)?
+        assert result.to_str()? == "503"
+    }
+}

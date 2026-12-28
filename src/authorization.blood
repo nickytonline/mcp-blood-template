@@ -9,7 +9,7 @@ priv struct Principal {
     client_id: str = ""
 }
 
-priv service Authorization {
+priv shareable service Authorization {
     fn metadata() -> http.Response
     fn authorize(req: http.Request) -> Principal fails { http.Answered }
 }

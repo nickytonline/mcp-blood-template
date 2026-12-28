@@ -3,7 +3,7 @@ namespace template
 priv fn serve(config: Config)
     needs {
         Uptime, Log, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock,
-        std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Env
+        std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, http.SseHub, http.PipeLane
     }
     fails { InvalidConfig, BadWidget, BadSkill, std.json.Bad, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
     let bundle = load_bundle(config.skills_dir)?
@@ -31,7 +31,7 @@ priv fn serve(config: Config)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let started_ns = std.sys.Clock.now()
         let config = load_config() catch {
             InvalidConfig { message } => {

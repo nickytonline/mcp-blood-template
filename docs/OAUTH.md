@@ -98,6 +98,8 @@ Terminate TLS in front of the loopback HTTP listener and prevent direct access t
 
 The [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) adapter sends a single form-encoded HTTPS POST with `client_secret_basic` authentication. Its endpoint is configured by the operator. Redirects are disabled, total timeout is three seconds and replies are limited to 64 KiB. The pinned Blood client supports IPv4 and TLS 1.3. Private IPs are enabled only for the local `localhost` issuer endpoint. The local container uses the isolated demo CA. Use normal trusted roots for an external issuer.
 
+The HTTP server uses Blood’s bounded worker pool for `/mcp`, including introspection. Up to 16 requests can be running or queued. Excess work returns `503`. Public health, widget and metadata routes stay on the HTTP event loop, which also continues sending events on open streams. OAuth checks finish before the server locks the legacy session table. Tool handlers for legacy requests share that lock, so keep them short.
+
 For an active access token, the issuer must return `active: true`, `token_type: Bearer`, an exact `iss`, a matching `aud` string or array, `exp`, `sub`, `client_id` and a space-delimited `scope` including the required scope. The server enforces `nbf` when present and rejects sender-constrained tokens because this adapter implements bearer authentication only. An inactive response may consist of `{"active":false}`. Adapt the verification layer if your provider uses a different introspection profile. Never substitute an unverified JWT payload.
 
 ## Access policy and extension points
