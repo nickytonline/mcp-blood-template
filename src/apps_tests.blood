@@ -7,7 +7,7 @@ test "plain HTML and interactive views share the same catalog and exact byte sna
         let html = "<p>Hello 🩸</p>"
         std.sys.Fs.write("/ui/pulse.html", std.bytes.of_str(html))?
         std.sys.Fs.write("/ui/unused.html", [255])?
-        std.sys.Fs.write("/ui/another_tool.html", std.bytes.of_str("<script>void 0</script>"))?
+        std.sys.Fs.write("/ui/another_tool.html", std.bytes.of_str("<script data-mcp-app>void 0</script>"))?
         let tools = register_tools()?
         tools.push(mcp.Tool.new("another_tool", "Test widget binding", mcp.Schema.parse(r#"{"type":"object"}"#)?))
         load_widgets(mut bundle, tools, .Some("/ui"))?
@@ -16,13 +16,13 @@ test "plain HTML and interactive views share the same catalog and exact byte sna
         std.sys.Fs.write("/ui/pulse.html", [255])?
         provide { BundledResources(bundle) } {
             assert Resources.read("ui://pulse") is .Some(.Text { text, .. }) && text == html
-            assert Resources.widget_uri("unused").is_none()
+            assert Resources.widget_uri("unused", false).is_none()
             let frame = r#"{"id":9007199254740993,"result":{"tools":[{"name":"check_pulse"},{"name":"other"},{"name":"another_tool"}]}}"#
             let out = app_metadata("$frame\n") ?? std.bytes.Bytes.new()
             let text = out.into_str_lossy()
             assert text.contains("9007199254740993") && text.ends_with("\n")
             let array = std.json.Cursor.new(text).field("result")?.field("tools")?
-            assert array.index(0)?.field("_meta")?.field("ui")?.field("resourceUri")?.as_str()? == "ui://pulse"
+            assert array.index(0)?.get_field("_meta")?.is_none()
             assert array.index(1)?.get_field("_meta")?.is_none()
             assert array.index(2)?.field("_meta")?.field("ui")?.field("resourceUri")?.as_str()? == "ui://another_tool"
             assert app_metadata(text).is_none()

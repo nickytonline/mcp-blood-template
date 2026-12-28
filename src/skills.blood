@@ -18,7 +18,7 @@ priv struct BadSkill { message: str }
 
 priv shareable service Resources {
     fn skills_reply(request: [u8], frame: [u8]) -> Option<std.bytes.Bytes>
-    fn widget_uri(tool: str) -> Option<str>
+    fn widget_uri(tool: str, app_only: bool) -> Option<str>
     fn read(uri: str) -> Option<mcp.Resource.Contents>
 }
 
@@ -28,10 +28,13 @@ priv layer BundledResources(bundle: Bundle): Resources {
         bundle.catalog.respond(request, frame, bundle.protocol)
     }
 
-    fn widget_uri(tool: str) -> Option<str> {
+    fn widget_uri(tool: str, app_only: bool) -> Option<str> {
         let uri = "ui://$tool"
         for file in bundle.files {
-            if file.resource.uri == uri { return .Some(uri) }
+            if file.resource.uri == uri {
+                if app_only && file.resource.mime_type != .Some(APP_MIME) { return .None }
+                return .Some(uri)
+            }
         }
         .None
     }

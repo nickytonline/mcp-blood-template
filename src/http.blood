@@ -86,7 +86,7 @@ priv layer HttpApp(server: Server): Endpoint needs { Authorization, Uptime, Reso
         if req.route_id() == 3 {
             let file = req.param(0) ?? return http.Response.status(404)
             let tool = std.text.strip_suffix(file, ".html") ?? return http.Response.status(404)
-            let uri = Resources.widget_uri(tool) ?? return http.Response.status(404)
+            let uri = Resources.widget_uri(tool, false) ?? return http.Response.status(404)
             if Resources.read(uri) is .Some(.Text { text, .. }) {
                 return http.Response.ok(move text)
                     .with_content_type("text/html; charset=utf-8")

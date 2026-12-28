@@ -26,7 +26,7 @@ for (const name of sources) {
     });
     if (!html.includes("</body>")) throw new Error(`Missing </body> in ${name}`);
     // Function replacement preserves dollar signs in the generated JavaScript.
-    html = html.replace("</body>", () => `<script>${bundle.outputFiles[0].text}</script></body>`);
+    html = html.replace("</body>", () => `<script data-mcp-app>${bundle.outputFiles[0].text}</script></body>`);
   }
   await writeFile(`dist/${name}`, html);
   console.log(`${name} (${Buffer.byteLength(html)} bytes)`);

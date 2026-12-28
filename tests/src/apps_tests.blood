@@ -1,14 +1,14 @@
 namespace transport
 
 priv const UI: str = "ui://pulse"
-priv const MIME: str = "text/html;profile=mcp-app"
+priv const MIME: str = "text/html"
 priv const READ_PULSE: str = r#""uri":"ui://pulse""#
 priv const WIDGET: str = "../widgets/static/pulse.html"
 
-priv fn check_binding(listing: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
+priv fn check_preview(listing: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
     let tools = listing.get("tools")?
     let pulse = find_item(tools, "name", "check_pulse")?
-    assert pulse.get("_meta")?.get("ui")?.get("resourceUri")?.as_str() == .Some(UI)
+    assert pulse.get_view("_meta").is_none()
 }
 
 priv fn check_widget(read: std.json.Value, html: str) needs { std.test.Asserts } fails { NotFound } {
@@ -23,7 +23,7 @@ test "the public widget and MCP resource serve identical HTML with safe headers"
         let child = start(port)?
         defer stop(move child)
         let html = std.sys.Fs.read_text(WIDGET)?
-        check_binding(modern(port, "tools/list")?)?
+        check_preview(modern(port, "tools/list")?)?
         let listing = modern(port, "resources/list")?
         let item = find_item(listing.get("resources")?, "uri", UI)?
         assert item.get("mimeType")?.as_str() == .Some(MIME)
@@ -45,7 +45,7 @@ test "the public widget and MCP resource serve identical HTML with safe headers"
     }
 }
 
-test "both 2025 revisions list the app and read the widget from a live session" {
+test "both 2025 revisions keep the static preview separate from Apps" {
     provide { std.sys.Host } {
         let port = free_port()?
         let child = start(port)?
@@ -55,7 +55,7 @@ test "both 2025 revisions list the app and read the widget from a live session" 
             let headers = initialize(port, version)?
             let list = rpc("tools/list", "", false)
             let listing = request(port, "POST", "/mcp", 200, list, headers)?
-            check_binding(std.json.Value.parse(listing.body)?.get("result")?)?
+            check_preview(std.json.Value.parse(listing.body)?.get("result")?)?
             let read = rpc("resources/read", READ_PULSE, false)
             let response = request(port, "POST", "/mcp", 200, read, headers)?
             check_widget(std.json.Value.parse(response.body)?.get("result")?, html)?
@@ -64,13 +64,13 @@ test "both 2025 revisions list the app and read the widget from a live session" 
     }
 }
 
-test "stdio advertises the widget and returns its exact bytes" {
+test "stdio returns preview bytes without promising an Apps handshake" {
     provide { std.sys.Host } {
         let list = rpc("tools/list")
         let read = rpc("resources/read", READ_PULSE)
         let lines = stdio("$list\n$read\n")?.stdout.lines()
         assert lines.len() == 2
-        check_binding(std.json.Value.parse(lines[0])?.get("result")?)?
+        check_preview(std.json.Value.parse(lines[0])?.get("result")?)?
         check_widget(std.json.Value.parse(lines[1])?.get("result")?, std.sys.Fs.read_text(WIDGET)?)?
     }
 }

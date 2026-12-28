@@ -4,7 +4,7 @@
 
 At startup, `register_server` builds the tool list. The `widget_name` function in `src/apps.blood` uses tool names as filenames by default and maps `check_pulse` to `pulse`. Blood checks `widgets/dist/pulse.html` and falls back to `widgets/static/pulse.html`. An explicit `WIDGETS_DIR` replaces both locations. An empty setting disables widgets. Each document must be nonempty UTF-8 and at most 1 MiB. No directory is mounted as a file server.
 
-The [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) associates a tool with a UI resource via `_meta.ui.resourceUri`. An Apps host discovers `ui://pulse` in `tools/list` and reads the document using `resources/read`. The resource and its listing use `text/html;profile=mcp-app`. The host can preload this document before it has any tool results.
+The [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) associates a tool with a UI resource via `_meta.ui.resourceUri`. After the widget build, an Apps host discovers `ui://pulse` in `tools/list` and reads the document using `resources/read`. The resource and its listing use `text/html;profile=mcp-app`. The host can preload this document before it has any tool results.
 
 For an interactive app, the host loads the HTML in a sandboxed iframe. The [Apps SDK](https://github.com/modelcontextprotocol/ext-apps) connects to the parent with `postMessage` and receives the tool result. The result stays in the frame and the host. A second call goes through `app.callServerTool`, using the host's MCP connection. The widget never calls `/mcp` directly.
 
@@ -28,16 +28,16 @@ Blood serves only known UI entries from the startup snapshot. It does not use in
 
 ## Edit a view
 
-- Plain HTML works without Node. Use `WIDGETS_DIR=widgets/static blood run` to force the source templates. A script-free template can show instructions or reference content. It cannot negotiate the Apps handshake or receive live tool results. Some hosts wait for that handshake.
+- Plain HTML works without Node. Use `WIDGETS_DIR=widgets/static blood run` to force the source templates. A script-free template stays available via HTTP and as a `text/html` resource. Blood omits the tool’s UI binding so hosts never wait for a handshake from a static page.
 - For interaction, edit `widgets/src/pulse.ts` and `widgets/static/pulse.html`. From the root run `npm --prefix widgets ci --ignore-scripts` once, then `npm --prefix widgets run build`. Restart the server to load the new bytes. Refresh cached resources if a client still displays an old view.
-- The build inlines the matching TypeScript entry with esbuild. CSS lives inside the document. This keeps the runtime independent of a JS server, a CDN and WebAssembly. The example uses the browser DOM directly. Render messages with `textContent`. Only enable actions advertised by the host, and send chat or context changes on explicit clicks.
+- The build inlines the matching TypeScript entry with esbuild and marks the script with `<script data-mcp-app>`. Blood uses that exact marker to identify interactive documents. If you supply prebuilt HTML, add the marker only to a script that implements the Apps handshake. CSS lives inside the document. This keeps the runtime independent of a JS server, a CDN and WebAssembly. The example uses the browser DOM directly. Render messages with `textContent`. Only enable actions advertised by the host, and send chat or context changes on explicit clicks.
 - To add another tool and UI, see [add-widget](../.agents/skills/add-widget/SKILL.md). See [Blood API gaps](UPSTREAM.md) before adding external scripts, permissions or network calls.
 
 The example adapts the app workflow and browser test from [Pomerium's TypeScript template](https://github.com/pomerium/mcp-app-typescript-template/tree/94b0e01b51e009857ed33043692a1646f144a47f). The [test host](../widgets/tests/host.ts) is adapted under [Apache-2.0](../widgets/tests/LICENSE).
 
 ## Verify
 
-Start the server with `blood run`. The CLI probe in [MCP Inspector](https://github.com/modelcontextprotocol/inspector) 2.21.0 reports `hasApp: true`, `ui://pulse` and the resource MIME type. Run the second command to actually call the tool.
+[Build the interactive widget](../README.md#mcp-apps) and start the server with `blood run`. The CLI probe in [MCP Inspector](https://github.com/modelcontextprotocol/inspector) 2.21.0 reports `hasApp: true`, `ui://pulse` and the resource MIME type. Run the second command to actually call the tool.
 
 ```sh
 npx -y @modelcontextprotocol/inspector@2.21.0 --cli --protocol-era modern --format json \
