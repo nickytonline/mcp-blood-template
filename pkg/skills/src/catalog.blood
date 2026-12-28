@@ -1,0 +1,28 @@
+namespace mcpskills
+
+pub const ID: str = "io.modelcontextprotocol/skills"
+
+@derive(std.Json)
+pub struct FileInfo { pub uri: str, pub digest: str, pub size: u64 }
+
+pub fn FileInfo.new(move uri: str, bytes: [u8]) -> FileInfo {
+    let digest = "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}"
+    FileInfo { uri, digest, size: bytes.len }
+}
+
+@derive(std.Json)
+pub struct Skill {
+    pub uri: str
+    pub frontmatter: std.json.Value
+    pub resources: Vec<FileInfo>
+}
+
+pub struct Directory {
+    pub uri: str
+    pub resources: Vec<mcp.Resource> = []
+}
+
+pub struct Catalog {
+    pub skills: Vec<Skill> = []
+    pub directories: Vec<Directory> = []
+}

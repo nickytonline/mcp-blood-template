@@ -10,7 +10,7 @@ test "plain HTML and interactive views share the same catalog and exact byte sna
         std.sys.Fs.write("/ui/skill_manifest.html", std.bytes.of_str("<script>void 0</script>"))?
         let config = Config { widgets_dir: .Some("/ui") }
         let _ = register_server(config, mut bundle)?
-        assert bundle.files.len() == 2 && bundle.manifests.is_empty()
+        assert bundle.files.len() == 2 && bundle.catalog.skills.is_empty()
         assert bundle.files[0].resource.size == .Some(html.len())
         std.sys.Fs.write("/ui/echo.html", [255])?
         provide { BundledResources(bundle) } {

@@ -8,6 +8,7 @@ priv fn wire_result(request: [u8], frame: [u8], ask: Option<elicitation.Form>) -
     if ask is .Some(form) {
         return elicitation.input_required(frame, form)
     }
+    if Resources.skills_reply(request, frame) is .Some(reply) { return .Some(reply) }
     app_metadata(frame)
 }
 

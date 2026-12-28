@@ -1,0 +1,11 @@
+Package {
+    name: "mcpskills"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "yaml", source: .Blood, caps: [] }
+    ]
+}

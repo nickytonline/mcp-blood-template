@@ -1,6 +1,6 @@
 # MCP Blood Template
 
-Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, [form elicitation](#form-elicitation), structured logs, bundled Agent Skills and [MCP Apps](#mcp-apps).
+Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, [form elicitation](#form-elicitation), structured logs, [Skills over MCP](#skills-over-mcp) and [MCP Apps](#mcp-apps).
 
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
@@ -126,7 +126,11 @@ The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inact
 
 All tools publish object input/output schemas and the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
 
-Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
+### Skills over MCP
+
+On `2026-07-28`, `server/discover` advertises [the Skills beta](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) when there are bundled skills. Use `skills/list`, get a single entry with `skills/get` by its exact `SKILL.md` URI, or use `resources/directory/read` for one directory level. Both transports use the local [mcpskills package](pkg/skills). Try all four requests with [the example](docs/AGENT_SKILLS.md#try-the-extension).
+
+On all three revisions, read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
 
 ### Form elicitation
 
@@ -147,7 +151,7 @@ For `decline` or `cancel` omit `content`. Both are successful outcomes. A 2025 c
 
 - **Elicitation** is outside the [MCP core's supported surface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md). The local [Blood package](pkg/elicitation) handles typed retries. [The wire adapter](src/wire.blood) preserves the SDK response ID and server metadata when projecting an `input_required` result. Legacy server-initiated requests and URL mode are outside this implementation.
 - **MCP Apps metadata** needs a compatibility adapter until `mcp.Tool` accepts `_meta`. [The adapter](src/apps.blood) adds the binding to the catalog reply on both transports. External resource domains and device permissions are outside this example.
-- **Custom methods** cannot be registered in [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood). The server advertises ordinary resources and leaves `io.modelcontextprotocol/skills` unadvertised. `skills/list` and `skills/get` return method-not-found. An extension needs discovery capability registration, request events and a typed reply API.
+- **Custom methods** have no registration API in [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood). The Skills adapter runs after Session validation. It augments successful discovery and handles only its three modern methods when the core returns method-not-found. The [upstream notes](docs/UPSTREAM.md) describe the API needed to remove that adapter.
 
 See [reproducers and feature requests](docs/UPSTREAM.md) before [filing an issue on anomalyco/blood](https://github.com/anomalyco/blood/issues/new).
 

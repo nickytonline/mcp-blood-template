@@ -1,13 +1,6 @@
 namespace template
 
-@derive(std.Json)
-priv struct Frontmatter { name: str, description: str }
-
-@derive(std.Json)
-priv struct FileInfo { uri: str, digest: str, size: u64 }
-
-@derive(std.Json)
-priv struct Manifest { uri: str, frontmatter: Frontmatter, resources: Vec<FileInfo> }
+priv struct Frontmatter { description: str, fields: std.json.Value }
 
 priv struct File {
     resource: mcp.Resource
@@ -16,7 +9,8 @@ priv struct File {
 
 priv struct Bundle {
     files: Vec<File> = []
-    manifests: Vec<Manifest> = []
+    catalog: mcpskills.Catalog = mcpskills.Catalog {}
+    protocol: mcp.Session.Config = mcp.Session.Config.new("", "")
 }
 
 @derive(Show)
@@ -26,13 +20,18 @@ priv struct BadSkill { message: str }
 priv struct UnknownSkill {}
 
 priv shareable service Resources {
+    fn skills_reply(request: [u8], frame: [u8]) -> Option<std.bytes.Bytes>
     fn widget_uri(tool: str) -> Option<str>
-    fn manifest(name: str) -> Manifest fails { UnknownSkill }
+    fn manifest(name: str) -> mcpskills.Skill fails { UnknownSkill }
     fn read(uri: str) -> Option<mcp.Resource.Contents>
 }
 
 // The only file system access happens at startup. A client URI is always a lookup key.
 priv layer BundledResources(bundle: Bundle): Resources {
+    fn skills_reply(request: [u8], frame: [u8]) -> Option<std.bytes.Bytes> {
+        bundle.catalog.respond(request, frame, bundle.protocol)
+    }
+
     fn widget_uri(tool: str) -> Option<str> {
         let uri = "ui://$tool"
         for file in bundle.files {
@@ -41,9 +40,9 @@ priv layer BundledResources(bundle: Bundle): Resources {
         .None
     }
 
-    fn manifest(name: str) -> Manifest fails { UnknownSkill } {
-        for item in bundle.manifests {
-            if item.frontmatter.name == name { return item.clone() }
+    fn manifest(name: str) -> mcpskills.Skill fails { UnknownSkill } {
+        for item in bundle.catalog.skills {
+            if item.uri == "skill://$name/SKILL.md" { return item.clone() }
         }
         fail UnknownSkill {}
     }
@@ -73,16 +72,13 @@ priv fn frontmatter(name: str, text: str) -> Frontmatter fails { BadSkill } {
     let header = ""
     for i in 1..lines.len() {
         if lines[i].trim_end() == "---" {
-            let doc = yaml.parse_with(header, yaml.Options {
-                allow_duplicate_keys: false, ..yaml.Options.default()
-            }) ?? fail bad
-            let root = doc.root_id() ?? fail bad
-            let key = doc.get(root, "name") ?? fail bad
-            let desc = doc.get(root, "description") ?? fail bad
-            let description = doc.as_str(desc) ?? fail bad
-            if doc.as_str(key) != .Some(name.clone()) || !valid_name(name) ||
+            let fields = mcpskills.parse_frontmatter(header) ?? fail bad
+            let key = fields.get("name") ?? fail bad
+            let desc = fields.get("description") ?? fail bad
+            let description = desc.as_str() ?? fail bad
+            if key.as_str() != .Some(name.clone()) || !valid_name(name) ||
                description.trim().is_empty() || std.text.char_count(description) > 1024 { fail bad }
-            return Frontmatter { name: name.clone(), description }
+            return Frontmatter { description, fields }
         }
         header.push(lines[i])
         header.push("\n")
@@ -97,13 +93,21 @@ priv fn mime_type(path: str) -> str {
     "application/octet-stream"
 }
 
-priv fn collect(dir: str, prefix: str, mut paths: Vec<str>)
+priv fn skill_uri(name: str, path: str) -> str {
+    if path.is_empty() { return "skill://$name" }
+    let uri = "skill://$name/"
+    std.enc.push_percent(mut uri, path, .Path)
+    uri
+}
+
+priv fn collect(dir: str, prefix: str, mut paths: Vec<str>, mut dirs: Vec<str>)
     needs { std.sys.Fs } fails { std.sys.IoError, BadSkill } {
     for entry in std.sys.Fs.list(std.path.join(dir, prefix))? {
         if entry.name.starts_with(".") { continue }
         let path = "$prefix${entry.name}"
         if entry.kind is .Dir {
-            collect(dir, "$path/", mut paths)?
+            dirs.push(path.clone())
+            collect(dir, "$path/", mut paths, mut dirs)?
         } else if entry.kind is .File {
             if paths.len() >= 512 || path == "manifest.json" {
                 fail BadSkill { message: "Too many files or reserved manifest.json in $dir" }
@@ -116,9 +120,12 @@ priv fn collect(dir: str, prefix: str, mut paths: Vec<str>)
 priv fn load_skill(mut bundle: Bundle, dir: str, name: str)
     needs { std.sys.Fs } fails { std.sys.IoError, BadSkill } {
     let paths: Vec<str> = []
-    collect(dir, "", mut paths)?
+    let dirs: Vec<str> = [""]
+    collect(dir, "", mut paths, mut dirs)?
+    dirs.sort()
+    let first = bundle.files.len()
     paths.sort()
-    let resources: Vec<FileInfo> = []
+    let resources: Vec<mcpskills.FileInfo> = []
     let metadata: Option<Frontmatter> = .None
     let total: u64 = 0
     for path in paths {
@@ -130,10 +137,8 @@ priv fn load_skill(mut bundle: Bundle, dir: str, name: str)
         let size = bytes.len()
         total += size
         if total > 16_777_216 { fail BadSkill { message: "$name exceeds 16 MiB" } }
-        let digest = "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}"
-        let uri = "skill://$name/"
-        std.enc.push_percent(mut uri, path, .Path)
-        resources.push(FileInfo { uri: uri.clone(), digest, size })
+        let uri = skill_uri(name, path)
+        resources.push(mcpskills.FileInfo.new(uri.clone(), bytes))
         let mime = mime_type(path)
         let contents: mcp.Resource.Contents = if mime == "application/octet-stream" {
             .Blob {
@@ -146,12 +151,36 @@ priv fn load_skill(mut bundle: Bundle, dir: str, name: str)
             .Text { uri: uri.clone(), mime_type: .Some(mime.clone()), text }
         }
         let resource = mcp.Resource {
-            uri, name: "$name/$path", size: .Some(size), mime_type: .Some(mime),
+            uri, name: if path == "SKILL.md" { name.clone() } else { "$name/$path" },
+            size: .Some(size), mime_type: .Some(mime),
+            description: if path == "SKILL.md" && metadata is .Some(info) {
+                .Some(info.description.clone())
+            } else { .None },
         }
         bundle.files.push(File { resource, contents })
     }
     let info = metadata ?? fail BadSkill { message: "Missing $name/SKILL.md" }
-    let manifest = Manifest { uri: "skill://$name/SKILL.md", frontmatter: info, resources }
+    // Only files in the held manifest and visible subdirectories belong to
+    // the skill. The compatibility manifest resource is generated separately.
+    for path in dirs {
+        let uri = skill_uri(name, path)
+        let children: Vec<mcp.Resource> = []
+        let prefix = if path.is_empty() { "" } else { "$path/" }
+        for child in dirs {
+            let tail = std.text.strip_prefix(child, prefix) ?? continue
+            if tail.is_empty() || tail.contains("/") { continue }
+            children.push(mcp.Resource {
+                uri: skill_uri(name, child), name: tail, mime_type: .Some("inode/directory"),
+            })
+        }
+        for i in first..bundle.files.len() {
+            let resource = bundle.files[i].resource.clone()
+            let tail = std.text.strip_prefix(resource.uri, "$uri/") ?? continue
+            if !tail.contains("/") { children.push(move resource) }
+        }
+        bundle.catalog.directories.push(mcpskills.Directory { uri, resources: children })
+    }
+    let manifest = mcpskills.Skill { uri: "skill://$name/SKILL.md", frontmatter: info.fields, resources }
     let uri = "skill://$name/manifest.json"
     let text = std.json.encode(manifest)
     let resource = mcp.Resource {
@@ -161,7 +190,7 @@ priv fn load_skill(mut bundle: Bundle, dir: str, name: str)
     bundle.files.push(File {
         resource, contents: .Text { uri, mime_type: .Some("application/json"), text },
     })
-    bundle.manifests.push(move manifest)
+    bundle.catalog.skills.push(move manifest)
 }
 
 priv fn load_bundle(root: str) -> Bundle needs { std.sys.Fs } fails { std.sys.IoError, BadSkill } {

@@ -1,0 +1,54 @@
+namespace transport
+
+test "skills list, get, directory and read agree over HTTP and stdio" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let list = modern(port, "skills/list")?
+        let entry = list.get("skills")?.at(0)?
+        let uri = "\"uri\":\"$SKILL\""
+        assert modern(port, "skills/get", uri)?.get("skill")? == entry
+        let manifest = modern(port, "tools/call", r#""name":"skill_manifest","arguments":{"name":"example-server"}"#)?
+        assert entry == manifest.get("structuredContent")?
+        let root = r#""uri":"skill://example-server""#
+        let dir = modern(port, "resources/directory/read", root)?
+        assert dir.get("resources")?.len() == 1
+        assert dir.get("resources")?.at(0)?.get("uri")?.as_str() == .Some(SKILL)
+        let a = rpc("server/discover")
+        let b = rpc("skills/list")
+        let c = rpc("skills/get", uri)
+        let d = rpc("resources/directory/read", root)
+        let output = stdio("$a\n$b\n$c\n$d")?
+        let lines = output.stdout.lines()
+        assert lines.len() == 4
+        let caps = std.json.Value.parse(lines[0])?.get("result")?.get("capabilities")?
+        assert caps.get("extensions")?.get("io.modelcontextprotocol/skills")?.get("directoryRead")?.as_bool() == .Some(true)
+        assert std.json.Value.parse(lines[1])?.get("result")? == list
+        assert std.json.Value.parse(lines[2])?.get("result")?.get("skill")? == entry
+        assert std.json.Value.parse(lines[3])?.get("result")? == dir
+    }
+}
+
+test "extension methods reject invalid URIs and cursors and preserve protocol errors" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        for bad in [
+            rpc("skills/list", r#""cursor":"invented""#),
+            rpc("skills/get", r#""uri":"skill://example-server/manifest.json""#),
+            rpc("skills/get", r#""uri":"skill://example-server/../SKILL.md""#),
+            rpc("skills/get", r#""uri":"skill://missing/SKILL.md""#),
+            rpc("skills/get", r#""uri":true"#), rpc("skills/get"),
+            rpc("resources/directory/read", "\"uri\":\"$SKILL\""),
+            rpc("resources/directory/read", r#""uri":"skill://unknown""#),
+        ] {
+            let answer = request(port, "POST", "/mcp", 200, bad)?
+            assert std.json.Value.parse(answer.body)?.get("error")?.get("code")?.as_i64() == .Some(-32602)
+        }
+        let invalid = rpc("skills/list", r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#, false)
+        let answer = request(port, "POST", "/mcp", 200, invalid)?
+        assert std.json.Value.parse(answer.body)?.get_view("error").is_some()
+    }
+}

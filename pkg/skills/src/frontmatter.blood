@@ -1,0 +1,60 @@
+namespace mcpskills
+
+@derive(Copy, Show)
+pub struct InvalidFrontmatter {}
+
+// Keep extension metadata as JSON instead of decoding into a lossy name/description pair.
+// YAML tags, aliases and complex keys have no unambiguous representation here.
+priv fn project(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> std.json.Value fails { InvalidFrontmatter } {
+    if depth > 32 || doc.tag(id).is_some() || doc.anchor(id).is_some() { fail InvalidFrontmatter {} }
+    match doc.kind(id) {
+        .Map => {
+            let obj = std.json.object()
+            let child = doc.first_child(id)
+            while child is .Some(key) {
+                let value = doc.next_child(id, key) ?? fail InvalidFrontmatter {}
+                let name = project(doc, key, depth + 1)?.as_str() ?? fail InvalidFrontmatter {}
+                obj.push(name, project(doc, value, depth + 1)?)
+                child = doc.next_child(id, value)
+            }
+            obj.finish()
+        }
+        .Seq => {
+            let items = std.buf.new<std.json.Value>()
+            let child = doc.first_child(id)
+            while child is .Some(item) {
+                items.push(project(doc, item, depth + 1)?)
+                child = doc.next_child(id, item)
+            }
+            .List { items }
+        }
+        .Scalar => {
+            let s = doc.as_str(id) ?? fail InvalidFrontmatter {}
+            if doc.scalar_style(id) is .Plain {
+                match s {
+                    "" | "~" | "null" | "Null" | "NULL" => return .Null,
+                    "true" | "True" | "TRUE" => return .Bool(true),
+                    "false" | "False" | "FALSE" => return .Bool(false),
+                    _ => ()
+                }
+                if (try std.json.Value.parse(s)) is .Ok(value) && value.is_number() { return value }
+                let integer: Option<i64> = try std.num.parse_i64(s)
+                if integer is .Some(number) { return std.json.Value.from_i64(number) }
+            }
+            .Str(s)
+        }
+        _ => fail InvalidFrontmatter {},
+    }
+}
+
+pub fn parse_frontmatter(header: str) -> std.json.Value fails { InvalidFrontmatter } {
+    let doc = yaml.parse_with(header, yaml.Options {
+        allow_duplicate_keys: false, ..yaml.Options.default()
+    }) ?? fail InvalidFrontmatter {}
+    let root = doc.root_id() ?? fail InvalidFrontmatter {}
+    let value = project(doc, root, 0)?
+    let name = value.get("name") ?? fail InvalidFrontmatter {}
+    let description = value.get("description") ?? fail InvalidFrontmatter {}
+    if !name.is_str() || !description.is_str() { fail InvalidFrontmatter {} }
+    value
+}

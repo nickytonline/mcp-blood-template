@@ -14,7 +14,7 @@ priv fn register_server(config: Config, mut bundle: Bundle) -> Server
     let source: mcp.Resource.Source = if resources.is_empty() { .Disabled } else { .Static(resources) }
     let catalog = mcp.Catalog.new(tools: move tools, resources: move source)?
     let instructions = ""
-    for item in bundle.manifests {
+    for item in bundle.catalog.skills {
         instructions.push("Bundled skill: ${item.uri} (see resources/list for its manifest).\n")
     }
     let session_config = mcp.Session.Config {
@@ -22,6 +22,7 @@ priv fn register_server(config: Config, mut bundle: Bundle) -> Server
         cache: mcp.CachePolicy { ttl: .Some(std.time.millis(300_000)), scope: .Public },
         ..mcp.Session.Config.new(config.name.clone(), config.version.clone())
     }
+    bundle.protocol = session_config.clone()
     Server { config: session_config, catalog }
 }
 

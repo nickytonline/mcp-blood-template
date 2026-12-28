@@ -1,0 +1,51 @@
+namespace mcpskills
+
+test "mapping, sequence, boolean and quoted frontmatter values survive" {
+    let fields = parse_frontmatter("name: lab\ndescription: Run a test\nlicense: MIT\nmetadata:\n  version: '01'\nroles: [user, admin]\nactive: true\npriority: 2\n")?
+    assert fields.get("license")?.as_str() == .Some("MIT")
+    assert fields.get("metadata")?.get("version")?.as_str() == .Some("01")
+    assert fields.get("roles")?.at(1)?.as_str() == .Some("admin")
+    assert fields.get("active")?.as_bool() == .Some(true)
+    assert fields.get("priority")?.as_u64() == .Some(2)
+    assert (try parse_frontmatter("name: lab\ndescription: one\ndescription: two")).is_err()
+    assert (try parse_frontmatter("name: lab\ndescription: true")).is_err()
+}
+
+test "pages resume at the first unseen entry and reject foreign cursors" {
+    let c = Catalog {}
+    let dir = Directory { uri: "skill://lab" }
+    for i in 0..35 {
+        let uri = "skill://lab-$i/SKILL.md"
+        c.skills.push(Skill {
+            uri: uri.clone(),
+            frontmatter: parse_frontmatter("name: lab-$i\ndescription: Test")?,
+            resources: [FileInfo.new(uri, "test")],
+        })
+        dir.resources.push(mcp.Resource { name: "$i", uri: "skill://lab/$i" })
+    }
+    c.directories.push(move dir)
+    let config = mcp.Session.Config.new("test", "1")
+    let first = c.query("skills/list", std.json.Value.parse("{}")?, config)?
+    assert first.get("skills")?.len() == 32
+    assert first.get("cacheScope")?.as_str() == .Some("private")
+    assert first.get("ttlMs")?.as_u64() == .Some(0)
+    let params = std.json.object()
+    params.push("cursor", first.get("nextCursor")?)
+    params.push("uri", .Str("skill://lab"))
+    let next = params.finish()
+    let last = c.query("skills/list", next, config)?
+    assert last.get("skills")?.len() == 3
+    assert last.get("skills")?.at(0)?.get("uri")?.as_str() == .Some("skill://lab-32/SKILL.md")
+    assert last.get_view("nextCursor").is_none()
+    assert (try c.query("resources/directory/read", next, config)) is .Err(err) && err.code == -32602
+}
+
+test "discovery merges unrelated extension declarations" {
+    let result = discover(r#"{"capabilities":{"resources":{},"extensions":{"other/test":{"active":true}}},"resultType":"complete"}"#)
+    assert result.is_some()
+    if result is .Some(reply) {
+        let extensions = reply.get("capabilities")?.get("extensions")?
+        assert extensions.get("other/test")?.get("active")?.as_bool() == .Some(true)
+        assert extensions.get(ID)?.get("directoryRead")?.as_bool() == .Some(true)
+    }
+}

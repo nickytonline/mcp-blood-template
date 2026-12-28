@@ -152,7 +152,9 @@ test "discovery, tool schemas, annotations, errors and structured echo" {
         let discovery = modern(port, "server/discover")?
         assert discovery.get("supportedVersions")?.encode() == r#"["2026-07-28","2025-11-25","2025-06-18"]"#
         let capabilities = discovery.get("capabilities")?
-        assert (try capabilities.get("extensions")).is_err()
+        let extension = capabilities.get("extensions")?.get("io.modelcontextprotocol/skills")?
+        assert extension.get("directoryRead")?.as_bool() == .Some(true)
+        assert capabilities.get("resources")?.is_object()
         assert discovery.get("instructions")?.as_str() is .Some(text) && text.contains(SKILL)
         let tools = modern(port, "tools/list")?.get("tools")?
         assert tools.len() == 3
@@ -212,7 +214,7 @@ test "skill resource, manifest and tool agree with the original file and OpenSSL
         let missing = rpc("resources/read", r#""uri":"skill://example-server/../.env""#)
         let error = request(port, "POST", "/mcp", 200, missing)?
         assert std.json.Value.parse(error.body)?.get("error")?.get("code")?.as_i64() is .Some(-32602)
-        let unsupported = request(port, "POST", "/mcp", 200, rpc("skills/list"))?
+        let unsupported = request(port, "POST", "/mcp", 200, rpc("skills/unknown"))?
         assert std.json.Value.parse(unsupported.body)?.get("error")?.get("code")?.as_i64() is .Some(-32601)
     }
 }

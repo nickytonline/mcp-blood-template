@@ -1,0 +1,50 @@
+namespace template
+
+test "directory snapshots include only direct children, empty folders and encoded paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/demo/assets/empty")?
+        let text = "---\nname: demo\ndescription: Test\nlicense: MIT\nmetadata:\n  team: eng\n---\n"
+        std.sys.Fs.write("/s/demo/SKILL.md", std.bytes.of_str(text))?
+        std.sys.Fs.write("/s/demo/assets/# sample.bin", [0, 255])?
+        std.sys.Fs.write("/s/demo/.private", [0])?
+        let bundle = load_bundle("/s")?
+        let server = register_server(Config {}, mut bundle)?
+        let root = std.json.Value.parse(r#"{"uri":"skill://demo"}"#)?
+        let children = bundle.catalog.query("resources/directory/read", root, server.config)?.get("resources")?
+        assert children.len() == 2
+        assert children.at(0)?.get("mimeType")?.as_str() == .Some("inode/directory")
+        assert children.at(1)?.get("name")?.as_str() == .Some("demo")
+        assert children.at(1)?.get("description")?.as_str() == .Some("Test")
+        let sub = std.json.Value.parse(r#"{"uri":"skill://demo/assets"}"#)?
+        let nested = bundle.catalog.query("resources/directory/read", sub, server.config)?.get("resources")?
+        assert nested.len() == 2
+        assert nested.at(1)?.get("uri")?.as_str() == .Some("skill://demo/assets/%23%20sample.bin")
+        let empty = std.json.Value.parse(r#"{"uri":"skill://demo/assets/empty"}"#)?
+        assert bundle.catalog.query("resources/directory/read", empty, server.config)?.get("resources")?.len() == 0
+        let meta = bundle.catalog.skills[0].frontmatter
+        assert meta.get("metadata")?.get("team")?.as_str() == .Some("eng")
+        assert meta.get("license")?.as_str() == .Some("MIT")
+    }
+}
+
+test "no extension for an empty catalog, even with a widget" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/ui")?
+        std.sys.Fs.write("/ui/echo.html", std.bytes.of_str("<p>Echo</p>"))?
+        let config = Config { widgets_dir: .Some("/ui") }
+        let bundle = Bundle {}
+        let server = register_server(config, mut bundle)?
+        let session = new_session(server)?
+        provide { BundledResources(bundle), StderrLog(config) } {
+            let discover = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+            let list = r#"{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+            std.sys.Stdio.Capture.feed_text("$discover\n$list\n")
+            serve_stdio(mut session)?
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert lines.len() == 2
+            let caps = std.json.Value.parse(lines[0])?.get("result")?.get("capabilities")?
+            assert caps.get_view("extensions").is_none() && caps.get_view("resources").is_some()
+            assert std.json.Value.parse(lines[1])?.get("error")?.get("code")?.as_i64() == .Some(-32601)
+        }
+    }
+}

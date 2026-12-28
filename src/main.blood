@@ -8,13 +8,17 @@ priv fn serve(config: Config)
     fails { InvalidConfig, BadWidget, BadSkill, std.sys.IoError, mcp.Error, mcp.stdio.Error, http.RouteConflict } {
     let bundle = load_bundle(config.skills_dir)?
     let server = register_server(config, mut bundle)?
+    let access: Option<OAuthConfig> = if config.stdio { .None } else { load_oauth()? }
+    if access.is_some() {
+        // Only public widget GETs stay cacheable across users.
+        server.config.cache.scope = .Private
+        bundle.protocol.cache = server.config.cache
+    }
     provide { BundledResources(bundle) } {
         if config.stdio {
             let session = new_session(server)?
             serve_stdio(mut session)?
-        } else if load_oauth()? is .Some(oauth) {
-            // The separate public widget GET stays cacheable without credentials.
-            server.config.cache.scope = .Private
+        } else if access is .Some(oauth) {
             let url = http.parse_url(oauth.introspection) ?? fail InvalidConfig { message: "Invalid introspection URL" }
             let policy = http.ClientFetchConfig { allow_private_ips: url.host == "localhost" }
             provide { http.DnsLookup, http.ClientFetch(policy), OAuthAccess(oauth), HttpApp(server) } {

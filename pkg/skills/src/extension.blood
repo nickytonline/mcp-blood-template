@@ -1,0 +1,149 @@
+namespace mcpskills
+
+// Change just one object member. Preserve unrelated capability keys and extensions.
+priv fn put(obj: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != name { out.push(keys.get(i), values.get(i)) }
+        }
+    }
+    out.push(name, value)
+    out.finish()
+}
+
+priv fn discover(raw: str) -> Option<std.json.Value> {
+    let result = std.json.Value.parse(raw) ?? return .None
+    let caps = result.get("capabilities") ?? return .None
+    if caps.get_view("resources").is_none() { return .None }
+    let ext = caps.get("extensions") ?? std.json.object().finish()
+    let options = std.json.object()
+    options.push("directoryRead", .Bool(true))
+    let advertised = put(ext, ID, options.finish())
+    .Some(put(result, "capabilities", put(caps, "extensions", advertised)))
+}
+
+priv const PAGE: u64 = 32
+
+// Each cursor names a page boundary in a specific ordered listing.
+priv fn cursor(scope: str, first: str) -> str {
+    std.enc.hex_32(std.crypto.sha256("$scope\n$first"))
+}
+
+priv fn page(items: Vec<std.json.Value>, scope: str, params: std.json.Value,
+             mut result: std.json.ObjectBuilder) -> std.json.Value fails { jsonrpc.RpcError } {
+    let start: u64 = 0
+    if (try params.get("cursor")) is .Ok(token) {
+        let invalid = jsonrpc.RpcError.invalid_params("Invalid cursor for this listing")
+        let value = token.as_str() ?? fail invalid
+        start = PAGE
+        while start < items.len() {
+            let uri = items[start].get("uri") ?? fail invalid
+            if value == cursor(scope, uri.as_str() ?? fail invalid) { break }
+            start += PAGE
+        }
+        if start >= items.len() { fail invalid }
+    }
+    let end = std.num.min(start + PAGE, items.len())
+    let entries = std.buf.new<std.json.Value>()
+    for i in start..end { entries.push(items[i].clone()) }
+    if end < items.len() {
+        let uri = items[end].get("uri") ?? fail jsonrpc.RpcError.internal_error("Invalid skill metadata")
+        result.push("nextCursor", .Str(cursor(scope, uri.as_str() ?? fail jsonrpc.RpcError.internal_error("Invalid skill metadata"))))
+    }
+    .List { items: entries }
+}
+
+priv fn value<T: std.Json>(input: T) -> std.json.Value fails { jsonrpc.RpcError } {
+    std.json.Value.parse(std.json.encode(input)) ?? fail jsonrpc.RpcError.internal_error("Invalid skill metadata")
+}
+
+priv fn required_uri(params: std.json.Value) -> str fails { jsonrpc.RpcError } {
+    let err = jsonrpc.RpcError.invalid_params("Expected a resource URI")
+    let uri = params.get("uri") ?? fail err
+    uri.as_str() ?? fail err
+}
+
+/// Resolve a validated extension request from a read-only snapshot. The caller
+/// supplies the same server identity and cache policy passed to Session.new.
+pub fn Catalog.query(c: Catalog, method: str, params: std.json.Value, config: mcp.Session.Config)
+    -> std.json.Value fails { jsonrpc.RpcError } {
+    let out = std.json.object()
+    let meta = std.json.object()
+    meta.push("io.modelcontextprotocol/serverInfo", value(config.server)?)
+    out.push("_meta", meta.finish())
+    out.push("resultType", .Str("complete"))
+    let ttl = match config.cache.ttl {
+        .Some(duration) => duration.ns.to_u64() / 1_000_000,
+        .None => 0,
+    }
+    out.push("ttlMs", std.json.Value.from_u64(ttl))
+    out.push("cacheScope", .Str(config.cache.scope.to_str()))
+    match method {
+        "skills/list" => {
+            let items: Vec<std.json.Value> = []
+            for skill in c.skills { items.push(value(skill)?) }
+            let entries = page(items, method, params, mut out)?
+            out.push("skills", entries)
+        }
+        "skills/get" => {
+            let uri = required_uri(params)?
+            for skill in c.skills {
+                if skill.uri == uri {
+                    out.push("skill", value(skill)?)
+                    return out.finish()
+                }
+            }
+            fail jsonrpc.RpcError.invalid_params("Unknown skill entry URI")
+        }
+        "resources/directory/read" => {
+            let uri = required_uri(params)?
+            for dir in c.directories {
+                if dir.uri == uri {
+                    let items: Vec<std.json.Value> = []
+                    for resource in dir.resources { items.push(value(resource)?) }
+                    let entries = page(items, uri, params, mut out)?
+                    out.push("resources", entries)
+                    return out.finish()
+                }
+            }
+            fail jsonrpc.RpcError.invalid_params("Expected a directory URI")
+        }
+        _ => fail jsonrpc.RpcError.method_not_found_name(method),
+    }
+    out.finish()
+}
+
+/// Compatibility adapter for Blood 0.0.25. Use only with the corresponding
+/// Session reply. Validation errors, notifications and legacy messages pass through.
+pub fn Catalog.respond(c: Catalog, request: [u8], frame: [u8], config: mcp.Session.Config)
+    -> Option<std.bytes.Bytes> {
+    if c.skills.is_empty() { return .None }
+    let root = std.json.Cursor.new(request)
+    let method = root.field("method") ?? return .None
+    let name = method.as_str() ?? return .None
+    if name != "server/discover" && name != "skills/list" && name != "skills/get" &&
+       name != "resources/directory/read" { return .None }
+    let rpc = jsonrpc.parse_response_bytes(frame) ?? return .None
+    let out = std.bytes.Bytes.new()
+    match rpc.outcome {
+        .Result(raw) => {
+            if name != "server/discover" { return .None }
+            let result = discover(raw) ?? return .None
+            jsonrpc.encode_result_into(rpc.id, result, mut out)
+        }
+        .Error(err) => {
+            if err.code != jsonrpc.ERR_METHOD_NOT_FOUND || name == "server/discover" { return .None }
+            let doc = std.json.Value.parse_bytes(request) ?? return .None
+            let params = doc.get("params") ?? return .None
+            let meta = params.get("_meta") ?? return .None
+            let version = meta.get("io.modelcontextprotocol/protocolVersion") ?? return .None
+            if version.as_str() != .Some("2026-07-28") { return .None }
+            match try c.query(name, params, config) {
+                .Ok(result) => jsonrpc.encode_result_into(rpc.id, result, mut out),
+                .Err(error) => jsonrpc.encode_error_into(rpc.id, error, mut out),
+            }
+        }
+    }
+    .Some(out)
+}

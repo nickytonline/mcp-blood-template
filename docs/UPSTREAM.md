@@ -10,16 +10,16 @@ A useful test would call a tool with no arguments, receive a form request, then 
 
 ## Feature request — register extension capabilities and methods
 
-Send the following to `./server --stdio`, one line per message.
+Compare a plain Blood 0.0.25 Session with this template using the same two messages. Send one line per message to `./server --stdio`.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 {"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 ```
 
-Discovery has no extension map and the second response is `-32601`. [Catalog.Spec](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/catalog.blood) has no registry for extensions. [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood) consumes unknown methods before application dispatch.
+With the unmodified core alone, discovery has no extension map and the second response is `-32601`. The template's [compatibility adapter](../pkg/skills/src/extension.blood) handles that specific response and exposes the extension when the catalog has skills. [Catalog.Spec](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/catalog.blood) has no registry for extensions. [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood) consumes unknown methods before application dispatch.
 
-Allow a server to declare `io.modelcontextprotocol/skills` with an empty capability object, opt into `skills/list` and `skills/get`, and receive a method, parameters, metadata and call handle. A generic reply operation should retain request correlation, error handling and modern cacheable-result fields. Unregistered methods should still yield `-32601`. In this template the manifest is a separate resource because `mcp.Resource` also lacks a digest field.
+Allow a server to declare `io.modelcontextprotocol/skills` with a capability object, opt into `skills/list`, `skills/get` and optionally `resources/directory/read`, and receive a method, parameters, metadata and call handle. A generic reply operation should retain request correlation, error handling and modern cacheable-result fields. Unregistered methods should still yield `-32601`. In this template the manifest is a separate resource because `mcp.Resource` also lacks a digest field.
 
 ## Observability — expose the wire request ID to handlers
 
