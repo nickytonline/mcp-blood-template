@@ -31,7 +31,7 @@ test "HTTP Events discovery and routing enforce modern metadata, mirrored names 
             [EVENT_VERSION, PULSE_NAME],
             ["MCP-Protocol-Version: invalid", method.clone(), PULSE_NAME],
             [EVENT_VERSION, "Mcp-Method: events/list", PULSE_NAME],
-            [EVENT_VERSION, method.clone(), "Mcp-Name: lab.sample_ready"],
+            [EVENT_VERSION, method.clone(), "Mcp-Name: other"],
             [EVENT_VERSION, method.clone(), PULSE_NAME, "Mcp-Name: other"],
             [EVENT_VERSION, method.clone(), "Mcp-Name: =?base64?%%%?="],
         ]

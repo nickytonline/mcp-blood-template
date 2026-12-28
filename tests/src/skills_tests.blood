@@ -8,20 +8,20 @@ test "skills list, get, directory and read agree over HTTP and stdio" {
         let list = modern(port, "skills/list")?
         let skills = list.get("skills")?
         assert skills.len() == 2
+        let draw = find_item(skills, "uri", "skill://draw-blood/SKILL.md")?
+        assert draw.get("frontmatter")?.get("name")?.as_str() is .Some("draw-blood")
+        let draw_uri = r#""uri":"skill://draw-blood/SKILL.md""#
+        assert modern(port, "skills/get", draw_uri)?.get("skill")? == draw
+        let draw_file = modern(port, "resources/read", draw_uri)?.get("contents")?.at(0)?
+        assert draw_file.get("text")?.as_str() is .Some(text) && text.contains("elicit_draw_sample") && text.contains("lab.sample_ready")
         let entry = find_item(skills, "uri", SKILL)?
-        assert entry.get("frontmatter")?.get("name")?.as_str() is .Some("draw-blood")
-        let monitor = find_item(skills, "uri", "skill://monitor-pulse/SKILL.md")?
-        assert monitor.get("frontmatter")?.get("name")?.as_str() is .Some("monitor-pulse")
-        let monitor_uri = r#""uri":"skill://monitor-pulse/SKILL.md""#
-        assert modern(port, "skills/get", monitor_uri)?.get("skill")? == monitor
-        let watch = modern(port, "resources/read", monitor_uri)?.get("contents")?.at(0)?
-        assert watch.get("text")?.as_str() is .Some(guide) && guide.contains("check_pulse") && guide.contains("lab.pulse")
+        assert entry.get("frontmatter")?.get("name")?.as_str() is .Some("monitor-pulse")
         let uri = "\"uri\":\"$SKILL\""
         assert modern(port, "skills/get", uri)?.get("skill")? == entry
         let file = modern(port, "resources/read", uri)?.get("contents")?.at(0)?
         assert file.get("uri")?.as_str() == .Some(SKILL)
-        assert file.get("text")?.as_str() is .Some(text) && text.contains("elicit_draw_sample") && text.contains("lab.sample_ready")
-        let root = r#""uri":"skill://draw-blood""#
+        assert file.get("text")?.as_str() is .Some(text) && text.contains("check_pulse") && text.contains("lab.pulse")
+        let root = r#""uri":"skill://monitor-pulse""#
         let dir = modern(port, "resources/directory/read", root)?
         assert dir.get("resources")?.len() == 1
         assert dir.get("resources")?.at(0)?.get("uri")?.as_str() == .Some(SKILL)
@@ -47,8 +47,8 @@ test "extension methods reject invalid URIs and cursors and preserve protocol er
         defer stop(move child)
         for bad in [
             rpc("skills/list", r#""cursor":"invented""#),
-            rpc("skills/get", r#""uri":"skill://draw-blood/manifest.json""#),
-            rpc("skills/get", r#""uri":"skill://draw-blood/../SKILL.md""#),
+            rpc("skills/get", r#""uri":"skill://monitor-pulse/manifest.json""#),
+            rpc("skills/get", r#""uri":"skill://monitor-pulse/../SKILL.md""#),
             rpc("skills/get", r#""uri":"skill://missing/SKILL.md""#),
             rpc("skills/get", r#""uri":true"#), rpc("skills/get"),
             rpc("resources/directory/read", "\"uri\":\"$SKILL\""),

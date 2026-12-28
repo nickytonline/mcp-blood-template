@@ -23,7 +23,7 @@ priv fn register_events() -> Vec<events.EventType> fails { std.json.Bad } {
             input_schema: std.json.Value.parse(r#"{"type":"object","properties":{"everySeconds":{"type":"integer","minimum":1,"maximum":60,"default":1}},"additionalProperties":false}"#)?,
             payload_schema: std.json.Value.parse(r#"{"type":"object","properties":{"unixSeconds":{"type":"integer","minimum":0}},"required":["unixSeconds"],"additionalProperties":false}"#)?,
         },
-        events.EventType {
+        events.EventType { // Sample event
             name: READY_EVENT, title: "Sample ready",
             description: "Delivers a fictional test result once, 20 seconds after either draw tool. Subscribe immediately using the receipt’s sampleId.",
             delivery: ["poll", "push"],
@@ -84,6 +84,10 @@ priv fn next_time(feed: Feed) -> u64 {
             if after < at { at } else { std.u64.MAX }
         }
     }
+}
+
+priv fn iso_time(ms: u64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 })
 }
 
 priv fn occurrence(feed: Feed, ms: u64) -> events.Occurrence fails { std.json.Bad } {

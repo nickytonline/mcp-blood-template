@@ -7,7 +7,7 @@ priv const MODERN: str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","param
 priv const JSON_HEADERS: str = "Content-Type: application/json\r\n"
 
 test "stdio runner recovers after invalid input and keeps logs out of protocol output" {
-    let config = Config {}
+    let config = Config { name: "mcp-blood-template" }
     let bundle = Bundle {}
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     let session = new_session(server)?
@@ -29,6 +29,13 @@ test "stdio runner recovers after invalid input and keeps logs out of protocol o
         assert !logs.contains("private payload")
         assert logs.contains("toolName") && logs.contains("requestId")
     }
+}
+
+test "custom server names do not inherit the example title" {
+    let bundle = Bundle {}
+    let config = Config { name: "my-server" }
+    let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
+    assert server.config.server.title.is_none()
 }
 
 test "HTTP routes health, modern calls and legacy sessions through the same server" {

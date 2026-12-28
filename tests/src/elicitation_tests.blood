@@ -62,6 +62,11 @@ test "HTTP requests and resolves stateless forms with accept, decline and cancel
         defer stop(move child)
         let tools = modern(port, "tools/list")?.get("tools")?
         let tool = find_item(tools, "name", "elicit_draw_sample")?
+        let inspect = find_item(tools, "name", "inspect_sample")?
+        assert (try inspect.get("_meta")).is_err()
+        let _ = find_item(tools, "name", "draw_sample")?
+        let missing = modern(port, "tools/call", r#""name":"inspect_sample","arguments":{"sampleId":"absent"}"#)?
+        assert missing.get("isError")?.as_bool() is .Some(true)
         assert tool.get("inputSchema")?.get("additionalProperties")?.as_bool() is .Some(false)
         let outputs = tool.get("outputSchema")?.get("properties")?
         let choices = outputs.get("sampleId")?.get("anyOf")?

@@ -84,10 +84,6 @@ priv fn parse_sample(id: str) -> Option<SampleHandle> {
     .Some(SampleHandle { assay, drawn: ms })
 }
 
-priv fn iso_time(ms: u64) -> str {
-    std.time.format_rfc3339(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 })
-}
-
 priv fn inspect_sample(id: str, handle: SampleHandle, now: u64) -> Sample {
     let ready = handle.drawn + DELAY_MS
     let sample = Sample {

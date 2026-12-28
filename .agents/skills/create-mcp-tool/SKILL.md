@@ -16,7 +16,7 @@ Write a test for the wire result first. Define input and output objects in the `
 @std.Json(deny_unknown_fields)
 priv struct CountArgs { text: str }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct CountOutput { bytes: u64 }
 ```
 
@@ -33,7 +33,7 @@ let output = mcp.Schema.parse(
 )?
 ```
 
-Append the tool to the vector. Use the shared annotations only when the tool is read-only, idempotent and closed-world.
+Append the tool to the `tools` vector, alongside `check_pulse`. Keep the final `tools` return value. Use the shared annotations only when the tool is read-only, idempotent and closed-world.
 
 ```blood
 mcp.Tool.new("count_bytes", "Count UTF-8 bytes.", move input)
@@ -66,5 +66,6 @@ For an optional HTML view, follow [add-widget](../add-widget/SKILL.md). Keep tex
 ## 4. Verify both transports
 
 - Use `register_server` in `src/server_tests.blood`. Cover discovery, annotations, structured output, the JSON text fallback, invalid input, typed failures and a successful call after failure.
-- Extend `tests/src/transport_tests.blood`, including its expected tool names. Exercise `tools/call` over HTTP and stdio. For `count_bytes`, use a multibyte input such as `é` and assert `bytes == 2`.
-- Update `README.md` and the published skill under `skills/`. Run the checks in `AGENTS.md`.
+- For array assertions, use `std.json.Cursor.index(i)` on a cursor. To check the length or find a tool by name, parse the frame with `std.json.Value.parse`, then use `len()` and `at(i)` as in `find_item` in the transport tests.
+- Extend `tests/src/transport_tests.blood`, including the expected tool count and names. Test the additional tool with `modern(port, "tools/call", fields)` and `stdio(rpc("tools/call", fields))`. For `count_bytes`, use a multibyte input such as `é` and assert `bytes == 2`.
+- Update `README.md`. Only change a published skill under `skills/` if its workflow uses the new tool. Run the checks in `AGENTS.md`.

@@ -3,8 +3,9 @@ namespace template
 test "config defaults to local HTTP and honors environment and stdio" {
     provide { std.sys.Env.Test } {
         let defaults = load_config()?
+        let expected = Config {}
         assert defaults.port == 3000 && defaults.host == "127.0.0.1"
-        assert !defaults.stdio && defaults.name == "mcp-blood-template"
+        assert !defaults.stdio && defaults.name == expected.name && defaults.version == expected.version
         std.sys.Env.Test.set("PORT", "9988")
         std.sys.Env.Test.set("SERVER_NAME", "custom")
         std.sys.Env.Test.set("SERVER_VERSION", "2.0")

@@ -35,6 +35,8 @@ test "poll bootstrap, ordered pages, overlapping filters, quiet progress and rep
 }
 
 test "drawn handle yields one matching result at the deadline and never backfills on a fresh subscription" {
+    let missing = events.Subscription { name: READY_EVENT }
+    assert (try open_feed(missing, 500)).is_err()
     let id = "MCP-1234-0123456789abcdef"
     let handle = parse_sample(id) ?? fail std.NotFound {}
     assert handle.drawn == 1_234 && handle.assay is .BloodType
@@ -86,8 +88,6 @@ test "subscription arguments are checked against the selected source" {
         let sub = events.Subscription { name: PULSE, arguments: .Some(std.json.Value.parse(raw)?) }
         assert (try open_feed(sub, 500)).is_err()
     }
-    let sub = events.Subscription { name: READY_EVENT }
-    assert (try open_feed(sub, 500)).is_err()
 }
 
 test "protected streams rotate on a short lease or earlier expiry and clamp heartbeat requests" {

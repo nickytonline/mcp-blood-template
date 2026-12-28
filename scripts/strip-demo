@@ -1,0 +1,146 @@
+#!/bin/sh
+# One-time migration for a fresh Git checkout. Only the files listed below
+# enter the patch. Neither the index nor ignored build outputs are changed.
+set -eu
+case "$*" in
+    ""|--dry-run) apply=no ;;
+    --apply) apply=yes ;;
+    *) echo "Usage: scripts/strip-demo [--dry-run | --apply]" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+die() { echo "$*" >&2; exit 1; }
+[ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] || die "Run this in a Git checkout of the template."
+if [ -f src/tools.blood ] && [ ! -e src/lab.blood ] && ! grep -q 'lab_tools' src/tools.blood; then
+    echo "Blood Lab is already removed."
+    exit 0
+fi
+status=$(git status --porcelain --untracked-files=normal)
+[ -z "$status" ] ||
+    die "Local changes found. Run git status and save your work before stripping the demo."
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/before" "$tmp/after"
+snapshot() {
+    git ls-files --error-unmatch -- "$1" >/dev/null
+    [ -f "$1" ] && [ ! -L "$1" ] || die "Expected a regular file at $1"
+    mkdir -p "$tmp/before/$(dirname "$1")" "$tmp/after/$(dirname "$1")"
+    cp "$1" "$tmp/before/$1"
+}
+rewrite() {
+    snapshot "$1"
+    sed -e 's/lab\.pulse/server.pulse/g' -e 's/Lab console/Console/g' -e "$2" "$1" > "$tmp/after/$1"
+}
+
+for file in src/lab.blood src/elicitation.blood src/elicitation_tests.blood \
+    tests/src/elicitation_tests.blood widgets/tests/elicitation.spec.ts \
+    skills/draw-blood/SKILL.md docs/images/blood-lab.jpg; do
+    snapshot "$file"
+done
+
+# Keep one working tool and its HTTP, stdio, App, skill and Events examples.
+rewrite src/server.blood '/session_config.server.title =/d
+    s/, std.sys.Random }/ }/'
+rewrite src/wire.blood 's/, std.sys.Random }/ }/'
+rewrite src/http.blood '/fails { StartStream }/s/, std.sys.Random }/ }/'
+rewrite src/server_tests.blood 's/\.field("title")?.as_str()? == "Blood Lab"/.get_field("title")?.is_none()/'
+rewrite src/tools.blood '
+    /elicit_tool()?/d
+    /lab_tools(mut tools)/d
+    /"elicit_draw_sample" =>/,/^        }/d
+    /^priv fn execute(/s/, request: \[u8\], mut ask:/, _request: [u8], mut _ask:/
+    s/, std.sys.Random }/ }/
+    s/, elicitation.Error }/ }/
+    /^        elicitation.Error\./d'
+rewrite src/events.blood '
+    /^priv const READY_EVENT/,/^}"#/d
+    /name: PULSE, title:/s/Lab pulse/Server pulse/
+    s/Fictional lab clock/Server clock/
+    /\/\/ Sample event$/,/^        },/d
+    /^priv enum Source/i\
+@derive(Copy)
+    /^    Ready {/d
+    /^    if sub.name == READY_EVENT/,/^    }/d
+    /^        \.Ready {/,/^        }/d'
+rewrite src/events_tests.blood '/^test "drawn handle/,/^test "subscription arguments/{
+    /^test "subscription arguments/!d
+}'
+rewrite tests/src/events_tests.blood '
+    s/names.len() == 2/names.len() == 1/
+    /let drawn = modern/,/defer std.sys.IoChild.abort(move sample)/c\
+        let slow = listen(port, "server.pulse", r#""name":"server.pulse","heartbeatMs":1000,"arguments":{"everySeconds":60}"#)?\
+        defer std.sys.IoChild.abort(move slow)\
+        let pending = std.bytes.Bytes.new()
+    s/read_event(mut sample,/read_event(mut slow,/
+    /let checked = modern/,/assert checked.get/d'
+rewrite tests/src/transport_tests.blood 's/tools.len() == 4/tools.len() == 1/'
+rewrite tests/src/skills_tests.blood '
+    s/skills.len() == 2/skills.len() == 1/
+    /let draw = find_item/,/assert draw_file.get/d'
+rewrite widgets/tests/skills.spec.ts 's/"draw-blood", //'
+rewrite skills/monitor-pulse/SKILL.md 's/Check Blood Lab server/Check server/;s/The pulse describes the running MCP server. It has no medical meaning./The pulse describes the running MCP server./'
+for file in widgets/tests/authorization.spec.ts widgets/tests/host.ts widgets/tests/widget.spec.ts \
+    widgets/static/pulse.html docs/OAUTH.md docs/MCP_APPS.md; do
+    rewrite "$file" ''
+done
+
+# Keep the authoring guides and operational documentation in sync.
+rewrite README.md '
+    /^<!-- blood-lab -->/,/^<!-- end blood-lab -->/d
+    /^| `draw_sample` |/d
+    /^| `elicit_draw_sample` |/d
+    /^| `inspect_sample` |/d
+    /^| \[src\/lab\.blood/d
+    /^| \[src\/elicitation\.blood/d
+    s/ and `inspect_sample`//
+    s/ and malformed sample IDs//
+    s/\[draw-blood\].* \[monitor-pulse\]/[monitor-pulse]/
+    s/ The default name also advertises the display title Blood Lab\.//
+    s/blood-lab/my-server/g
+    s/ and the sample picker//
+    s/fictional lab event sources/server clock/
+    s/`skill:\/\/draw-blood\/SKILL.md` or //'
+rewrite docs/AGENT_SKILLS.md '
+    /^Blood Lab ships/c\
+The [monitor-pulse](../skills/monitor-pulse/SKILL.md) skill checks uptime and watches live pulse events.
+    s/draw-blood/monitor-pulse/g'
+rewrite docs/EVENTS.md '
+    /^| `lab.sample_ready`/d
+    /^## Watch a sample/,/^## Delivery/{
+        /^## Delivery/!d
+    }
+    s/ The one-time .* The beta/ The beta/
+    s/both descriptors/the catalog/
+    s/ Use `inspect_sample`.*$//'
+rewrite AGENTS.md '
+    s/When asked to remove the bundled examples.*checks below. Use/Use/
+    s/ The default implementation name.* Update the README/ Update the README/
+    s/ `src\/elicitation.blood`.* Check support/ Check support/
+    s/Keep lab data/Keep application data/'
+rewrite .agents/skills/create-mcp-tool/SKILL.md '
+    s/follow `elicit_draw_sample` in `src\/elicitation.blood`/use `pkg\/elicitation`. Rename `_request` and `_ask` in `execute` and handle `elicitation.Error` in `call_tool`/
+    s/tests\/src\/elicitation_tests.blood/tests\/src\/transport_tests.blood/'
+
+# Generate a single reviewable Git patch, including the binary thumbnail.
+(cd "$tmp" && git diff --no-index --no-ext-diff --no-color --no-renames --binary --src-prefix=a/ --dst-prefix=b/ before after > demo.patch) ||
+    [ "$?" = 1 ] || die "Could not prepare the patch."
+git apply -p2 --check "$tmp/demo.patch"
+echo "Remove draw_sample, elicit_draw_sample, inspect_sample, draw-blood and lab.sample_ready."
+echo "Keep check_pulse, its widget, monitor-pulse, server.pulse and the reusable packages."
+git apply -p2 --stat "$tmp/demo.patch"
+if [ "$apply" = no ]; then
+    echo "Preview only. Run scripts/strip-demo --apply to make these changes."
+    exit 0
+fi
+git apply -p2 "$tmp/demo.patch"
+cat <<'NEXT'
+
+Blood Lab removed. Review git diff, rebuild the server and restart your client.
+
+Ask your coding agent
+  Use the create-mcp-tool skill to add count_bytes. Take a string called text,
+  return the UTF-8 byte count and test HTTP and stdio.
+
+Or follow .agents/skills/create-mcp-tool/SKILL.md manually.
+For an interactive MCP App, follow .agents/skills/add-widget/SKILL.md.
+NEXT

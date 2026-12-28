@@ -23,8 +23,7 @@ priv fn register_server(config: Config, mut bundle: Bundle) -> Server
         cache: mcp.CachePolicy { ttl: .Some(std.time.millis(300_000)), scope: .Public },
         ..mcp.Session.Config.new(config.name.clone(), config.version.clone())
     }
-    let defaults = Config {}
-    if config.name == defaults.name { session_config.server.title = .Some("Blood Lab") }
+    if config.name == "mcp-blood-template" { session_config.server.title = .Some("Blood Lab") }
     bundle.protocol = session_config.clone()
     let event_types = register_events()?
     Server { config: session_config, catalog, events: event_types }

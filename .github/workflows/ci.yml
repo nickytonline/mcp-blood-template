@@ -27,7 +27,7 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build -o server
-      - name: Test HTTP and stdio pulse checks, sample forms and live Events subscriptions
+      - name: Test HTTP, stdio and live Events subscriptions
         working-directory: tests
         run: |
           blood check
@@ -42,6 +42,9 @@ jobs:
       - run: widgets/node_modules/.bin/playwright install --with-deps --only-shell chromium
       - name: Verify the Pulse widget and Skills with the official client
         run: npm --prefix widgets test
+      - name: Build and test the stripped starter in a clean clone
+        if: hashFiles('src/lab.blood') != ''
+        run: sh scripts/test-strip-demo.sh
       - name: Test OAuth with CIMD, Events and sandboxed MCP Apps over HTTPS
         run: |
           sh scripts/oauth-demo.sh up

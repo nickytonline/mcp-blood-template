@@ -8,9 +8,7 @@ priv const WIDGET: str = "../widgets/static/pulse.html"
 priv fn check_binding(listing: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
     let tools = listing.get("tools")?
     let pulse = find_item(tools, "name", "check_pulse")?
-    let inspect = find_item(tools, "name", "inspect_sample")?
     assert pulse.get("_meta")?.get("ui")?.get("resourceUri")?.as_str() == .Some(UI)
-    assert (try inspect.get("_meta")).is_err()
 }
 
 priv fn check_widget(read: std.json.Value, html: str) needs { std.test.Asserts } fails { NotFound } {
@@ -39,7 +37,7 @@ test "the public widget and MCP resource serve identical HTML with safe headers"
         assert reply_header(response, "Access-Control-Allow-Credentials").is_none()
         for file in [
             "SKILL.md", "src/pulse.ts", "pulse.js", "package.json", "missing.html", "check_pulse.html",
-            "../skills/draw-blood/SKILL.md", "inspect_sample.html",
+            "../skills/monitor-pulse/SKILL.md", "unregistered.html",
         ] {
             let _ = request(port, "GET", "/widgets/$file", 404)?
         }
