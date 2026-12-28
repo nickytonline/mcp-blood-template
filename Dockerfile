@@ -14,7 +14,8 @@ COPY scripts/install-blood.sh /tmp/
 RUN sh /tmp/install-blood.sh /opt/blood
 ENV PATH="/opt/blood:${PATH}" BLOOD_CPU=generic
 WORKDIR /build
-COPY package.blood package.lock ./
+COPY package.blood workspace.blood package.lock ./
+COPY pkg/events ./pkg/events
 RUN blood pkg fetch
 COPY src ./src
 RUN blood --frozen build -o /server

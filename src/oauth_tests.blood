@@ -71,7 +71,7 @@ test "OAuth challenges every method, uses single-hop introspection and isolates 
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
         BundledResources(bundle), StderrLog(config), http.Client.Stub(.empty()),
-        OAuthAccess(oauth), HttpApp(server)
+        OAuthAccess(oauth), HttpApp(server), Buffered
     } {
         assert http.call(.Get, "/health").status == 200
         assert http.call(.Get, "/.well-known/oauth-protected-resource/mcp").status == 200

@@ -1,6 +1,10 @@
 *
 !package.blood
 !package.lock
+!workspace.blood
+!pkg
+!pkg/events
+!pkg/events/**
 !src
 !src/**
 !scripts

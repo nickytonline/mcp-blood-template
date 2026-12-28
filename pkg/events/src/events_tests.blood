@@ -1,0 +1,66 @@
+namespace events
+
+test "null and omitted cursors begin at now even with a replay floor" {
+    for raw in [r#"{"name":"demo"}"#, r#"{"name":"demo","cursor":null,"maxAgeMs":0}"#] {
+        let sub = std.json.decode<Subscription>(raw)?
+        let start = window(sub, "demo", 400_000, 20_000)?
+        assert start.after == 400_000 && !start.truncated
+    }
+}
+
+test "time windows bind a cursor to its subscription, cap replay and recover from clock rollback" {
+    let sub = Subscription { name: "a", cursor: .Some(cursor("a", 10_000)) }
+    assert (try window(sub, "b", 15_000, 60_000)).is_err()
+    let replay = window(sub, "a", 15_000, 60_000)?
+    assert replay.after == 10_000 && !replay.truncated
+    let ceiling = window(sub, "a", 100_000, 60_000)?
+    assert ceiling.truncated && ceiling.after == 39_999
+    sub.max_age_ms = 1_000
+    let bounded = window(sub, "a", 15_000, 60_000)?
+    assert bounded.truncated && bounded.after == 13_999
+    let future = window(sub, "a", 2_000, 60_000)?
+    assert future.truncated && future.after == 2_000
+    for invalid in ["", "%%%", "djE6YTowMA"] {
+        sub.cursor = .Some(invalid.clone())
+        assert (try window(sub, "a", 15_000, 60_000)).is_err()
+    }
+}
+
+test "typed notification preserves an integer subscription ID and wire metadata" {
+    let msg = notification("active", Active {
+        _meta: StreamMeta { id: jsonrpc.Id.int(7) }, cursor: "now", heartbeat_ms: 30_000, truncated: false,
+    })?
+    let wire = std.json.Value.parse(msg)?
+    assert wire.get("method")?.as_str() is .Some("notifications/events/active")
+    let params = wire.get("params")?
+    assert params.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_u64() is .Some(7)
+    assert params.get("heartbeatMs")?.as_u64() is .Some(30_000)
+    assert (try wire.get("id")).is_err()
+}
+
+test "discovery merges capabilities and leaves old handshakes and core errors alone" {
+    let legacy = r#"{"result":{"capabilities":{"tools":{}}}}"#
+    assert advertise(legacy).is_none()
+    let discover = r#"{"result":{"supportedVersions":[],"capabilities":{"tools":{},"extensions":{"x.example/other":{}}}}}"#
+    let frame = advertise(discover) ?? fail NotFound {}
+    let caps = std.json.Value.parse_bytes(frame.view_of())?.get("result")?.get("capabilities")?
+    assert caps.get("extensions")?.len() == 2
+    assert caps.get("extensions")?.get("io.modelcontextprotocol/events")?.is_object()
+    assert caps.get("tools")?.is_object()
+    assert advertise(frame.view_of()).is_none()
+    assert advertise(r#"{"error":{"code":-32601}}"#).is_none()
+}
+
+test "the generic router respects a catalog with poll-only delivery" {
+    let schema = std.json.Value.parse(r#"{"type":"object"}"#)?
+    let catalog: Vec<EventType> = [EventType {
+        name: "custom.test", title: "Test", description: "A custom source.",
+        delivery: ["poll"], input_schema: schema.clone(), payload_schema: schema,
+    }]
+    let identity = mcp.Implementation { name: "unit", version: "1" }
+    let poll = r#"{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"custom.test"}}"#
+    let push = r#"{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"custom.test"}}"#
+    assert route(jsonrpc.parse_request_view(poll)?, catalog, identity)? is .Poll
+    let rejected = try route(jsonrpc.parse_request_view(push)?, catalog, identity)
+    assert rejected is .Err(jsonrpc.RpcError { code: -32026, .. })
+}

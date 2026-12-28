@@ -1,6 +1,6 @@
 ---
 name: example-server
-description: Use the Blood template's echo and skill_manifest tools to check an MCP connection, inspect the bundled skill, or verify that a client received the expected files.
+description: Check an MCP connection, watch a simulated lab event, inspect a fictional MCP sample or verify the bundled skill files.
 ---
 
 # Example MCP server
@@ -10,6 +10,12 @@ Use this guide when the connected server lists `echo` and `skill_manifest`. If t
 ## Check a connection
 
 Call `echo` with `{"message":"Hello, Blood!"}`. Expect `structuredContent` to contain `{"echo":"Hello, Blood!"}`. The text block contains the same object as JSON. Use a non-sensitive message.
+
+## Watch a fictional sample
+
+When the user wants to test Events, check that the modern HTTP server advertises `io.modelcontextprotocol/events` and lists `lab.sample_ready`. Call `draw_sample` with `{}` and immediately subscribe to `lab.sample_ready` with the returned `sampleId`. Use push or start polling with a null cursor before the 20-second deadline. Pass the supplied cursor on later polls. When the matching event arrives, call `inspect_sample` with the original ID and stop watching.
+
+If the client has no Events support or misses the deadline, use `inspect_sample` to check the status directly. This demo has no medical meaning. Only use the fictional IDs from this server.
 
 ## Verify the bundled skill
 

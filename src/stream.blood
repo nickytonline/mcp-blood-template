@@ -1,0 +1,150 @@
+namespace template
+
+priv struct StartStream { stream: Subscription }
+
+priv struct Subscription {
+    meta: events.StreamMeta
+    feed: Feed
+    heartbeat: u64
+    expires_at: i64
+    last_sent_ms: u64 = 0
+}
+
+priv fn open_stream(id: jsonrpc.Id, sub: events.Subscription, now: u64, expires_at: i64) -> Subscription
+    fails { jsonrpc.RpcError } {
+    if id is .Str { value } && value.len() > 512 {
+        fail jsonrpc.RpcError.invalid_params("Stream request ID exceeds 512 bytes")
+    }
+    Subscription {
+        meta: events.StreamMeta { id: id.clone() }, feed: open_feed(sub, now)?,
+        heartbeat: std.num.clamp(sub.heartbeat_ms, 1_000, 30_000),
+        // Bound the lifetime of a grant. Reopening a protected stream
+        // rechecks revocation without retaining an access token in memory.
+        expires_at: if expires_at == 0 { 0 } else { std.num.min(expires_at, (now / 1_000).to_i64() + 30) },
+    }
+}
+
+priv struct Live {
+    connection: http.ConnId
+    stream: Subscription
+}
+
+priv fn active(s: Subscription) -> str fails { jsonrpc.Error } {
+    events.notification("active", events.Active {
+        _meta: s.meta.clone(), cursor: events.cursor(s.feed.key, s.feed.window.after),
+        truncated: s.feed.window.truncated, heartbeat_ms: s.heartbeat,
+    })?
+}
+
+// Socket identity includes a generation, so a reused descriptor never inherits
+// a stream. Only the connection lifetime owns subscription state.
+priv layer Streaming(live: std.sync.Shared<std.sync.Mutex<Vec<Live>>>): http.StreamApp
+    needs { Endpoint, std.sys.Clock, std.sys.Net } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { Endpoint.routes(mut b)? }
+    fn check_head(req: http.Request) -> http.HeadVerdict { http.HeadVerdict.for_head(req.head) }
+    fn handle(id: http.ConnId, mut req: http.Request, date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
+        let response = Endpoint.handle(mut req) catch {
+            StartStream { stream } => {
+                let initial = active(stream) ?? {
+                    http.write_response(mut tx, http.Response.status(500), date, close, .Full)
+                    return .Respond
+                }
+                stream.last_sent_ms = std.sys.Clock.now() / 1_000_000
+                std.sync.Shared.with_mutex(live, { mut items => items.push(Live { connection: id, stream }) })
+                http.begin_event_stream(mut tx, 200, date)
+                http.sse_event(mut tx, "message", "", initial)
+                return .StartSse { config: http.SseConfig { max_queue_bytes: 65_536 } }
+            }
+        }
+        let body: http.BodyMode = if req.method() is .Head { .HeadOnly } else { .Full }
+        http.write_response(mut tx, move response, date, close, body)
+        .Respond
+    }
+    fn on_stream_close(id: http.ConnId, _reason: http.StreamCloseReason) {
+        std.sync.Shared.with_mutex(live, { mut items => items.retain({ item => item.connection != id }) })
+    }
+    fn on_upgrade_detach(move detached: http.DetachedConn) { http.DetachedConn.close(move detached) }
+}
+
+priv fn push(mut reactor: http.Reactor, sockets: http.SocketTransport, connection: http.ConnId, text: str, ms: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll } {
+    let status = reactor.push_sse_sockets(sockets, connection, "message", "", text, ms)
+    status is .Sent || status is .Queued
+}
+
+// A clock jump or a process suspended beyond retention opens a gap even
+// when the socket survived. Re-announce the fresh position on that stream.
+priv fn reset_gap(mut feed: Feed, wall: u64) -> bool {
+    let position = feed.window.after
+    if position <= wall && wall - position <= RETENTION_MS { return false }
+    let after = if position > wall { wall } else { wall - RETENTION_MS - 1 }
+    feed.window = events.Window { after, truncated: true }
+    true
+}
+
+priv fn send_due(mut s: Subscription, conn: http.ConnId, mut reactor: http.Reactor, sockets: http.SocketTransport,
+                 ms: u64, wall: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if !reactor.is_stream_alive(conn) { return false }
+    if reactor.is_draining() || (s.expires_at > 0 && wall / 1_000 >= s.expires_at.to_u64()) {
+        let out = std.bytes.Bytes.new()
+        jsonrpc.encode_result_into(s.meta.id, events.Complete { _meta: s.meta.clone() }, mut out)
+        let _ = push(mut reactor, sockets, conn, out.into_str_lossy(), ms)
+        return false
+    }
+    if reset_gap(mut s.feed, wall) {
+        let restart = active(s) ?? return false
+        if !push(mut reactor, sockets, conn, restart, ms) { return false }
+        s.last_sent_ms = ms
+    }
+    // Catch up in bounded turns, yielding to unrelated HTTP clients.
+    for _ in 0..32 {
+        let next = next_time(s.feed)
+        if next > wall { break }
+        let event = occurrence(s.feed, next) ?? return false
+        let delivery = events.Delivered {
+            _meta: s.meta.clone(), cursor: events.cursor(s.feed.key, next),
+            event_id: event.event_id, name: event.name, timestamp: event.timestamp, data: event.data,
+        }
+        let text = events.notification("event", delivery) ?? return false
+        if !push(mut reactor, sockets, conn, text, ms) { return false }
+        s.feed.window.after = next
+        s.last_sent_ms = ms
+    }
+    if ms >= s.last_sent_ms + s.heartbeat {
+        let heartbeat = events.Heartbeat { _meta: s.meta.clone(), cursor: events.cursor(s.feed.key, wall) }
+        let text = events.notification("heartbeat", heartbeat) ?? return false
+        if !push(mut reactor, sockets, conn, text, ms) { return false }
+        s.feed.window.after = wall
+        s.last_sent_ms = ms
+    }
+    true
+}
+
+priv fn serve_streams(listener: std.os.Fd, signals: std.sys.SignalWatcher)
+    needs { Endpoint, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let live = std.sync.Shared.new_mutex<Vec<Live>>([])
+    defer std.sync.Shared.release_mutex(move live)
+    provide { Streaming(live) } {
+        let router = http.compile_stream_app()?
+        let options = http.ServeOptions { tick_ms: .Some(100) }
+        let (cycle, reactor, sockets) = http.SignalCycle.open(listener, signals, options)?
+        defer { cycle.close(mut reactor); reactor.close_sockets(sockets) }
+        while !reactor.is_drained() && !std.tasks.scope_cancelled() {
+            let now = cycle.begin(mut reactor, mut sockets, signals)?
+            reactor.dispatch_stream_service_sockets(sockets, router, now)?
+            if cycle.due(reactor, now.ms).is_some() || reactor.is_draining() {
+                let wall = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+                std.sync.Shared.with_mutex(live, { mut items =>
+                    for i in 0..items.len() {
+                        let conn = items[i].connection
+                        if !send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall) {
+                            let _ = reactor.close_stream_sockets(sockets, conn)
+                        }
+                    }
+                })
+            }
+            cycle.end(mut reactor, mut sockets, now, .Continue)
+        }
+    }
+}

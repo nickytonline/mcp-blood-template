@@ -4,6 +4,7 @@ namespace template
 // retained for a legacy session, never credentials or the access token.
 @derive(Eq)
 priv struct Principal {
+    expires_at: i64 = 0
     subject: str = ""
     client_id: str = ""
 }

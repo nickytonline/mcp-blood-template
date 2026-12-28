@@ -1,0 +1,91 @@
+namespace events
+
+// Session owns MCP validation. Its 0.0.25 catalog has no extension hooks.
+// Add this capability only to a successful modern server/discover result.
+pub fn advertise(frame: [u8]) -> Option<std.bytes.Bytes> {
+    let result = std.json.Cursor.new(frame).field("result") ?? return .None
+    let _ = result.field("supportedVersions") ?? return .None
+    let caps = result.field("capabilities") ?? return .None
+    let extensions = caps.get_field("extensions") ?? return .None
+    let container = extensions ?? caps
+    if (container.get_field("io.modelcontextprotocol/events") ?? return .None).is_some() { return .None }
+    let end = container.offset() + (container.raw() ?? return .None).len() - 1
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(frame[0..end])
+    if end > container.offset() + 1 { out.push_byte(',') }
+    if extensions.is_none() { out.push_str(r#""extensions":{"#) }
+    out.push_str(r#""io.modelcontextprotocol/events":{}"#)
+    if extensions.is_none() { out.push_byte('}') }
+    out.push_bytes(frame[end..])
+    .Some(out)
+}
+
+pub fn decode_name(header: str) -> Option<str> {
+    if header.starts_with("=?base64?") && header.ends_with("?=") {
+        let encoded = std.text.strip_prefix(header, "=?base64?") ?? return .None
+        let payload = std.text.strip_suffix(encoded, "?=") ?? return .None
+        let bytes = std.enc.base64_decode_vec(payload, .Standard) ?? return .None
+        return .Some(std.text.from_utf8(bytes) ?? return .None)
+    }
+    for i in 0..header.len() {
+        let c = header.byte(i)
+        if (c < 32 && c != 9) || c > 126 { return .None }
+    }
+    .Some(header.clone())
+}
+
+pub fn recognizes(method: str) -> bool {
+    method == "events/list" || method == "events/poll" || method == "events/stream" ||
+        method == "events/subscribe" || method == "events/unsubscribe"
+}
+
+priv fn lookup(types: [EventType], name: str) -> view EventType from { types } fails { jsonrpc.RpcError } {
+    for item in types {
+        if item.name == name { return item }
+    }
+    let unknown = jsonrpc.RpcError.with_data_raw(-32023, "Unknown event", r#"{"kind":"event"}"#)
+        ?? fail jsonrpc.RpcError.internal_error("Could not encode error")
+    fail unknown
+}
+
+pub enum Action {
+    List { result: Listing },
+    Poll { subscription: Subscription },
+    Stream { subscription: Subscription },
+}
+
+@derive(std.Json)
+priv struct Unsupported { feature: str = "deliveryMode", value: str }
+
+/// Call after MCP envelope validation and transport-specific header checks.
+/// The static catalog fits in one page. Implementations validate event-specific
+/// arguments before opening a stream or querying the underlying source.
+pub fn route(request: jsonrpc.RequestView, catalog: Vec<EventType>, identity: mcp.Implementation) -> Action
+    fails { jsonrpc.RpcError } {
+    let params = std.json.Cursor.new(request.params_raw)
+    if request.method_eq("events/list") {
+        let bad = jsonrpc.RpcError.invalid_params("Invalid pagination cursor")
+        if (params.get_field("cursor") ?? fail bad).is_some() { fail bad }
+        let meta = ServerMeta { server: identity.clone() }
+        return .List { result: Listing { _meta: meta, events: catalog.clone() } }
+    }
+    let mode = if request.method_eq("events/poll") { "poll" }
+        else if request.method_eq("events/stream") { "push" }
+        else if request.method_eq("events/subscribe") || request.method_eq("events/unsubscribe") { "webhook" }
+        else { fail jsonrpc.RpcError.method_not_found() }
+    let sub = request.decode_params<Subscription>()?
+    let event = lookup(catalog, sub.name)?
+    if mode == "webhook" || !event.delivery.contains(mode) {
+        let data = Unsupported { value: mode }
+        fail jsonrpc.RpcError.with_data(-32026, "Unsupported delivery mode", data)
+    }
+    if (params.get_field("arguments") ?? .None) is .Some(value) && !((value.kind() ?? .Null) is .Object) {
+        fail jsonrpc.RpcError.invalid_params("arguments must be an object")
+    }
+    if mode == "poll" {
+        if sub.max_events == 0 { fail jsonrpc.RpcError.invalid_params("maxEvents must be positive") }
+        return .Poll { subscription: sub }
+    }
+    if sub.heartbeat_ms == 0 { fail jsonrpc.RpcError.invalid_params("heartbeatMs must be positive") }
+    .Stream { subscription: sub }
+}

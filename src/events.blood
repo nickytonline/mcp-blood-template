@@ -1,0 +1,115 @@
+namespace template
+
+priv const PULSE: str = "lab.pulse"
+priv const READY_EVENT: str = "lab.sample_ready"
+priv const RETENTION_MS: u64 = 3_600_000
+
+priv fn register_events() -> Vec<events.EventType> fails { std.json.Bad } {
+    [
+        events.EventType {
+            name: PULSE, title: "Lab pulse",
+            description: "Fictional lab clock. Each UTC second divisible by everySeconds, with one hour of replay.",
+            delivery: ["poll", "push"],
+            input_schema: std.json.Value.parse(r#"{"type":"object","properties":{"everySeconds":{"type":"integer","minimum":1,"maximum":60,"default":1}},"additionalProperties":false}"#)?,
+            payload_schema: std.json.Value.parse(r#"{"type":"object","properties":{"unixSeconds":{"type":"integer","minimum":0}},"required":["unixSeconds"],"additionalProperties":false}"#)?,
+        },
+        events.EventType {
+            name: READY_EVENT, title: "Sample ready",
+            description: "Fires once 20 seconds after draw_sample. Pass its sampleId immediately.",
+            delivery: ["poll", "push"],
+            input_schema: std.json.Value.parse(SAMPLE_INPUT)?,
+            payload_schema: std.json.Value.parse(SAMPLE_SCHEMA)?,
+        },
+    ]
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct PulseArgs { every_seconds: u64 = 1 }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PulseData { unix_seconds: u64 }
+
+priv enum Source {
+    Pulse { period: u64 },
+    Ready { sample: str, at: u64 },
+}
+
+priv struct Feed {
+    source: Source
+    key: str
+    window: events.Window
+}
+
+priv fn open_feed(sub: events.Subscription, now_ms: u64) -> Feed fails { jsonrpc.RpcError } {
+    let bad = jsonrpc.RpcError.invalid_params("Invalid event arguments")
+    let raw = match sub.arguments {
+        .Some(args) => args.encode(),
+        .None => "{}",
+    }
+    if sub.name == READY_EVENT {
+        let filter = std.json.decode<SampleArgs>(raw) ?? fail bad
+        let drawn = sample_time(filter.sample_id) ?? fail bad
+        if drawn > now_ms { fail bad }
+        let key = "ready:${filter.sample_id}"
+        let window = events.window(sub, key, now_ms, RETENTION_MS)?
+        return Feed { source: .Ready { sample: filter.sample_id, at: drawn + DELAY_MS }, key, window }
+    }
+    if sub.name != PULSE { fail jsonrpc.RpcError.new(-32023, "Unknown event") }
+    let filter = std.json.decode<PulseArgs>(raw) ?? fail bad
+    let interval = filter.every_seconds
+    if interval < 1 || interval > 60 { fail bad }
+    let key = "pulse:$interval"
+    let window = events.window(sub, key, now_ms, RETENTION_MS)?
+    Feed { source: .Pulse { period: interval * 1_000 }, key, window }
+}
+
+priv fn next_time(feed: Feed) -> u64 {
+    let after = feed.window.after
+    match feed.source {
+        .Pulse { period } => (after / period + 1) * period,
+        .Ready { at, .. } => if after < at { at } else { std.u64.MAX },
+    }
+}
+
+priv fn occurrence(feed: Feed, ms: u64) -> events.Occurrence fails { std.json.Bad } {
+    match feed.source {
+        .Pulse { .. } => {
+            let seconds = ms / 1_000
+            let payload = PulseData { unix_seconds: seconds }
+            events.Occurrence {
+                event_id: "pulse-$seconds", name: PULSE, timestamp: iso_time(ms),
+                data: std.json.Value.parse(std.json.encode(payload))?,
+            }
+        }
+        .Ready { sample, at } => {
+            let payload = inspect_sample(sample, at - DELAY_MS, ms)
+            events.Occurrence {
+                event_id: "ready-$sample", name: READY_EVENT, timestamp: iso_time(ms),
+                data: std.json.Value.parse(std.json.encode(payload))?,
+            }
+        }
+    }
+}
+
+priv fn poll_events(sub: events.Subscription, move meta: events.ServerMeta, now_ms: u64) -> events.Batch
+    fails { jsonrpc.RpcError } {
+    if sub.max_events == 0 { fail jsonrpc.RpcError.invalid_params("maxEvents must be positive") }
+    let feed = open_feed(sub, now_ms)?
+    let limit = std.num.min(64, sub.max_events)
+    let items: Vec<events.Occurrence> = []
+    let next = next_time(feed)
+    while next <= now_ms && items.len() < limit {
+        items.push(occurrence(feed, next) ?? fail jsonrpc.RpcError.internal_error("Could not encode event"))
+        feed.window.after = next
+        next = next_time(feed)
+    }
+    let more = next <= now_ms
+    let watermark = if more { feed.window.after } else { now_ms }
+    events.Batch {
+        _meta: meta, events: items, cursor: events.cursor(feed.key, watermark),
+        truncated: feed.window.truncated, has_more: more,
+        next_poll_ms: if more { 0 } else { std.num.clamp(next - now_ms, 1_000, 30_000) },
+    }
+}

@@ -11,7 +11,7 @@ test "stdio runner recovers after invalid input and keeps logs out of protocol o
     let bundle = Bundle {}
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     let session = new_session(server)?
-    provide { std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
         let bad = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"message":5}}}"#
         std.sys.Stdio.Capture.feed_text("$INIT\n$READY\n$bad\n$ECHO")
         serve_stdio(mut session)?
@@ -32,7 +32,7 @@ test "HTTP routes health, modern calls and legacy sessions through the same serv
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
-        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server)
+        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server), Buffered
     } {
         let health = http.call(.Get, "/health")
         assert health.status == 200 && health.body is .Text(body) && body == r#"{"status":"ok"}"#
@@ -55,7 +55,7 @@ test "HTTP routes health, modern calls and legacy sessions through the same serv
 }
 
 test "modern resources/read and the manifest tool agree on the same skill" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         let config = Config {}
         let text = "---\nname: demo\ndescription: Test the template\n---\n# Hello\n"
         std.sys.Fs.make_dir_all("/skills/demo")?
@@ -97,4 +97,11 @@ test "expired legacy sessions are evicted before looking up an ID" {
     assert sessions.len() == 1
     assert take_session(mut sessions, "active", IDLE_NS).is_some()
     assert sessions.is_empty()
+}
+
+priv layer Buffered: http.App needs { Endpoint } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { Endpoint.routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        Endpoint.handle(mut req) ?? http.Response.status(500)
+    }
 }

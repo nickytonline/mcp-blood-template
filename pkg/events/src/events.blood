@@ -1,0 +1,149 @@
+/// MCP Events beta. Pure types, cursor handling and JSON-RPC notification
+/// encoding. Each source supplies ordered occurrences, a clock and retention.
+namespace events
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct EventType {
+    pub name: str
+    pub title: str
+    pub description: str
+    pub delivery: Vec<str>
+    pub input_schema: std.json.Value
+    pub payload_schema: std.json.Value
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Subscription {
+    pub name: str
+    pub arguments: Option<std.json.Value> = .None
+    pub cursor: Option<str> = .None
+    pub max_events: u64 = 64
+    pub max_age_ms: u64 = std.u64.MAX
+    pub heartbeat_ms: u64 = 30_000
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Occurrence {
+    pub event_id: str
+    pub name: str
+    pub timestamp: str
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+pub struct ServerMeta {
+    @std.Json(rename: "io.modelcontextprotocol/serverInfo")
+    pub server: mcp.Implementation
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Listing {
+    pub result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    pub _meta: ServerMeta
+    pub events: Vec<EventType>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Batch {
+    pub result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    pub _meta: ServerMeta
+    pub events: Vec<Occurrence>
+    pub cursor: str
+    pub truncated: bool
+    pub has_more: bool
+    pub next_poll_ms: u64
+}
+
+/// Time-addressed sources use an exclusive watermark. Bind it to a canonical
+/// subscription key. Cursors are progress markers, never credentials.
+pub fn cursor(key: str, position: u64) -> str {
+    std.enc.base64_str("v1:$key:$position", .UrlNoPad)
+}
+
+priv fn decode(token: str, key: str) -> u64 fails { jsonrpc.RpcError } {
+    let bad = jsonrpc.RpcError.invalid_params("Invalid cursor for this event and its arguments")
+    if token.len() > 256 { fail bad }
+    let raw = std.enc.base64_decode_vec(token, .UrlNoPad) ?? fail bad
+    let text = std.text.from_utf8(raw) ?? fail bad
+    let digits = std.text.strip_prefix(text, "v1:$key:") ?? fail bad
+    let position = std.num.parse_u64(digits) ?? fail bad
+    if token != cursor(key, position) { fail bad }
+    position
+}
+
+@derive(Copy)
+pub struct Window {
+    pub after: u64
+    pub truncated: bool
+}
+
+pub fn window(sub: Subscription, key: str, now_ms: u64, retention_ms: u64) -> Window
+    fails { jsonrpc.RpcError } {
+    let age = std.num.min(retention_ms, sub.max_age_ms)
+    let floor = now_ms - std.num.min(now_ms, age)
+    let position = match sub.cursor {
+        .None => now_ms,
+        .Some(token) => decode(token, key)?,
+    }
+    // The cutoff itself is eligible. On clock rollback reset to now and
+    // signal the gap rather than waiting for a future cursor.
+    if position > now_ms { return Window { after: now_ms, truncated: true } }
+    if position < floor { return Window { after: floor - 1, truncated: true } }
+    Window { after: position, truncated: false }
+}
+
+@derive(std.Json)
+pub struct StreamMeta {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId")
+    pub id: jsonrpc.Id
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Active {
+    @std.Json(rename: "_meta")
+    pub _meta: StreamMeta
+    pub cursor: str
+    pub truncated: bool
+    pub heartbeat_ms: u64
+}
+
+@derive(std.Json)
+pub struct Heartbeat {
+    @std.Json(rename: "_meta")
+    pub _meta: StreamMeta
+    pub cursor: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Delivered {
+    @std.Json(rename: "_meta")
+    pub _meta: StreamMeta
+    pub cursor: str
+    pub event_id: str
+    pub name: str
+    pub timestamp: str
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Complete {
+    pub result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    pub _meta: StreamMeta
+}
+
+pub fn notification<T: std.Json>(kind: str, params: T) -> str fails { jsonrpc.Error } {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_notification_typed_into("notifications/events/$kind", params, mut out)?
+    out.into_str_lossy()
+}

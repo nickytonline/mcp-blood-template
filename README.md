@@ -1,6 +1,6 @@
 # MCP Blood Template
 
-Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs, bundled Agent Skills and [MCP Apps](#mcp-apps).
+Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs, bundled Agent Skills, [MCP Apps](#mcp-apps) and [MCP Events](docs/EVENTS.md).
 
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
@@ -112,9 +112,15 @@ The [stdio runner](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/stdio
 | `2026-07-28` | Send `params._meta` with the protocol version and client capabilities on each request. Use `server/discover`. HTTP creates a fresh session without a handshake or session ID. |
 | `2025-11-25` and `2025-06-18` | Send `initialize` with `protocolVersion`, `clientInfo` and `capabilities`, then `notifications/initialized`. On HTTP, return the received `Mcp-Session-Id` and negotiated `MCP-Protocol-Version` on subsequent requests. On stdio, keep the process open. |
 
-`POST /mcp` accepts `application/json`. Requests receive a JSON response and accepted notifications receive an empty `202`. `GET /mcp` returns `405` because this template has no SSE stream. Use `GET /health` for liveness. Requests with a browser `Origin` are rejected on `/mcp`. Use a native client or a trusted proxy with its own origin policy.
+`POST /mcp` accepts `application/json`. Most requests receive JSON. A valid `events/stream` POST opens an SSE response. Accepted notifications receive an empty `202`. `GET /mcp` returns `405`. Use `GET /health` for liveness. Requests with a browser `Origin` are rejected on `/mcp`. Use a native client or a trusted proxy with its own origin policy.
 
 The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inactivity. `DELETE /mcp` with the session ID releases one early. Reinitialize after `404` or a restart. Keep requests for a legacy session on the same process. HTTP drains on SIGINT or SIGTERM.
+
+## MCP Events
+
+On modern HTTP, call `draw_sample` with `{}` and immediately watch `lab.sample_ready` with the returned `sampleId`. After 20 seconds, `inspect_sample` reports `ready`. This fictional lab uses blood type `MCP`. For a continuous example subscribe to `lab.pulse`. Each event supports polling and push.
+
+Follow [the Events guide](docs/EVENTS.md) for real Inspector, curl and OpenCode examples, OAuth behavior and replay limits. The [standalone package](pkg/events/README.md) supplies the protocol types and routing. The demo uses no external data source.
 
 ## Tools and skills
 
@@ -122,8 +128,10 @@ The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inact
 | --- | --- | --- |
 | `echo` | `{"message":"hello"}` | `{"echo":"hello"}` |
 | `skill_manifest` | `{"name":"example-server"}` | The entry URI, frontmatter and a `resources` array of URI, byte size and SHA-256 digest |
+| `draw_sample` | `{}` | A fictional sample ID, blood type, draw time, ready time and pending status |
+| `inspect_sample` | `{"sampleId":"MCP-..."}` | The same sample with its current status |
 
-Both tools publish object input/output schemas and the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
+All tools publish object input/output schemas. The original `echo` and `skill_manifest` tools use the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
 
 Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
 
@@ -168,7 +176,7 @@ blood build -o server
 | Tests | What they check |
 | --- | --- |
 | [Blood](src/server_tests.blood) | Built-in `test` blocks and `assert` exercise the router, MCP sessions, stdio, skills, configuration, widgets and authorization with test effect layers. |
-| [Blood transport suite](tests/src/transport_tests.blood) | Starts the compiled server, checks both protocol eras with `curl`, compares the skill digest with `openssl`, exercises real stdio pipes and verifies shutdown. Disable verdict caching to rerun against the current binary and assets. |
+| [Blood transport suite](tests/src/transport_tests.blood) | Starts the compiled server, checks both protocol eras with `curl`, compares the skill digest with `openssl`, exercises real stdio pipes and verifies shutdown. [Events tests](tests/src/events_tests.blood) run concurrent SSE clients and replay events through polling. Disable verdict caching to rerun against the current binary and assets. |
 | [TypeScript and Playwright](widgets/tests) | Chromium runs the interactive iframe with the official AppBridge. CI repeats the [OAuth tests](docs/OAUTH.md#automated-checks) with CIMD enabled and disabled. |
 
 Build the native server before running the browser suite.
@@ -184,6 +192,8 @@ npm --prefix widgets test
 | --- | --- |
 | [src/main.blood](src/main.blood) | Provide host effects, load configuration and select a transport. |
 | [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config`, dispatch events and serve stdio. |
+| [pkg/events](pkg/events) and [src/events.blood](src/events.blood) | Route Events requests and provide the fictional lab event sources. |
+| [src/stream.blood](src/stream.blood) | Drive the HTTP reactor, SSE subscriptions, heartbeats and connection cleanup. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
 | [src/authorization.blood](src/authorization.blood) and [src/oauth.blood](src/oauth.blood) | Select public access or validate OAuth at the HTTP boundary. |
 | [oauth/cimd/](oauth/cimd/) | Compose the local client document and issuer policy for the OAuth demo. |
