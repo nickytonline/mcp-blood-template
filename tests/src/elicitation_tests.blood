@@ -1,0 +1,118 @@
+namespace transport
+
+priv const ELICIT: str = r#""name":"elicit_echo","arguments":{}"#
+priv const FORM_CAPS: str = r#"{"elicitation":{"form":{}}}"#
+
+priv fn elicit(id: str, answers: str = "", caps: str = FORM_CAPS) -> str {
+    let meta = "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":$caps"
+    let fields = "$ELICIT,\"_meta\":{$meta}"
+    if !answers.is_empty() { fields.push(",\"inputResponses\":$answers") }
+    rpc("tools/call", fields, false).replace("request-1", id)
+}
+
+priv fn round_trip(port: u16, id: str, answers: str = "", caps: str = FORM_CAPS) -> std.json.Value
+    needs { std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.sys.Nonzero, NotFound, std.json.Bad } {
+    let body = elicit(id, answers, caps)
+    let reply = request(port, "POST", "/mcp", 200, body, ["MCP-Protocol-Version: 2026-07-28"])?
+    assert reply_header(reply, "Mcp-Session-Id").is_none()
+    let data = std.json.Value.parse(reply.body)?
+    assert data.get("id")?.as_str() == .Some(id.clone())
+    let result = data.get("result")?
+    assert result.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?.get("name")?.as_str() is .Some("e2e")
+    result
+}
+
+priv fn check_prompt(result: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
+    assert result.get("resultType")?.as_str() is .Some("input_required")
+    assert (try result.get("content")).is_err() && (try result.get("requestState")).is_err()
+    let input = result.get("inputRequests")?.get("message")?
+    assert input.get("method")?.as_str() is .Some("elicitation/create")
+    let params = input.get("params")?
+    assert params.get("mode")?.as_str() is .Some("form")
+    assert params.get("message")?.as_str() is .Some("What would you like to echo?")
+    let schema = params.get("requestedSchema")?
+    assert schema.get("required")?.encode() == r#"["message"]"#
+    assert schema.get("properties")?.get("message")?.get("type")?.as_str() is .Some("string")
+}
+
+priv fn completed(result: std.json.Value) -> std.json.Value
+    needs { std.test.Asserts } fails { NotFound, std.json.Bad } {
+    assert result.get("resultType")?.as_str() is .Some("complete")
+    assert (try result.get("inputRequests")).is_err()
+    assert (try result.get("isError")).is_err()
+    let data = result.get("structuredContent")?
+    let fallback = result.get("content")?.at(0)?.get("text")?.as_str() ?? ""
+    assert std.json.Value.parse(fallback)? == data
+    data
+}
+
+test "HTTP requests and resolves stateless forms with accept, decline and cancel" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let tools = modern(port, "tools/list")?.get("tools")?
+        let tool = find_item(tools, "name", "elicit_echo")?
+        assert tool.get("inputSchema")?.get("additionalProperties")?.as_bool() is .Some(false)
+        let outputs = tool.get("outputSchema")?.get("properties")?
+        assert outputs.get("echo")?.get("type")?.encode() == r#"["string","null"]"#
+        assert tool.get("annotations")?.get("readOnlyHint")?.as_bool() is .Some(true)
+        check_prompt(round_trip(port, "first")?)?
+        let input = r#"{"message":{"action":"accept","content":{"message":"Hello\n🩸"}}}"#
+        let accepted = completed(round_trip(port, "second", input)?)?
+        assert accepted.get("echo")?.as_str() is .Some("Hello\n🩸")
+        assert (try accepted.get("reason")).is_err()
+        for action in ["decline", "cancel"] {
+            check_prompt(round_trip(port, "ask-$action")?)?
+            let body = "{\"message\":{\"action\":\"$action\"}}"
+            let output = completed(round_trip(port, "retry-$action", body)?)?
+            assert output.get("echo")?.is_null()
+            let reason = output.get("reason")?.as_str() ?? ""
+            if action == "decline" { assert reason == "User declined to provide a message" }
+            else { assert reason == "Elicitation was cancelled" }
+        }
+    }
+}
+
+test "unsupported clients and malformed replies return tool errors without pushing requests" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        for caps in ["{}", r#"{"elicitation":{"url":{}}}"#] {
+            let denied = round_trip(port, "unsupported", "", caps)?
+            assert denied.get("isError")?.as_bool() is .Some(true)
+            assert (try denied.get("inputRequests")).is_err()
+        }
+        let bad = round_trip(port, "malformed", r#"{"message":{"action":"accept","content":{"message":42}}}"#)?
+        assert bad.get("isError")?.as_bool() is .Some(true)
+        for version in ["2025-11-25", "2025-06-18"] {
+            let headers = initialize(port, version)?
+            let legacy = rpc("tools/call", ELICIT, false)
+            let response = request(port, "POST", "/mcp", 200, legacy, headers)?
+            let result = std.json.Value.parse(response.body)?.get("result")?
+            assert result.get("isError")?.as_bool() is .Some(true)
+            assert (try result.get("resultType")).is_err()
+            let _ = request(port, "DELETE", "/mcp", 204, "", headers)?
+        }
+        check_prompt(round_trip(port, "after-errors")?)?
+    }
+}
+
+test "stdio handles multiple forms in one write and keeps input off stderr" {
+    provide { std.sys.Host } {
+        let ask = elicit("ask", "", r#"{"elicitation":{}}"#)
+        let accept = elicit("submit", r#"{"message":{"action":"accept","content":{"message":"private sample"}}}"#)
+        let cancel = elicit("closed", r#"{"message":{"action":"cancel"}}"#)
+        let output = stdio("\r\n$ask\r\n$accept\n$cancel")?
+        assert !output.stderr.contains("private sample")
+        let lines = output.stdout.lines()
+        assert lines.len() == 3
+        check_prompt(std.json.Value.parse(lines[0])?.get("result")?)?
+        let submitted = std.json.Value.parse(lines[1])?
+        assert submitted.get("id")?.as_str() is .Some("submit")
+        assert completed(submitted.get("result")?)?.get("echo")?.as_str() is .Some("private sample")
+        assert completed(std.json.Value.parse(lines[2])?.get("result")?)?.get("echo")?.is_null()
+    }
+}

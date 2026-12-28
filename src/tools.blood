@@ -51,6 +51,7 @@ priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             .with_title("Echo")
             .with_output_schema(move echo_output)
             .with_annotations(read_only()),
+        elicit_tool()?,
         mcp.Tool.new("skill_manifest", "List files and SHA-256 digests for a bundled skill.", move manifest_input)
             .with_title("Skill manifest")
             .with_output_schema(move manifest_output)
@@ -58,13 +59,14 @@ priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
     ]
 }
 
-priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
-    needs { Resources } fails { std.json.Bad, mcp.Error, UnknownSkill } {
+priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
+    needs { Resources } fails { std.json.Bad, mcp.Error, UnknownSkill, elicitation.Error } {
     match call.name {
         "echo" => {
             let args = call.decode<EchoArgs>()?
             mcp.Tool.Result.structured(EchoOutput { echo: args.message })?
         }
+        "elicit_echo" => elicit_echo(call, request, mut ask)?,
         "skill_manifest" => {
             let args = call.decode<ManifestArgs>()?
             let manifest = Resources.manifest(args.name)?
@@ -74,14 +76,19 @@ priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
     }
 }
 
-priv fn call_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Resources, Log } {
-    let result = execute(call) catch {
+priv fn call_tool(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result needs { Resources, Log } {
+    let result = execute(call, request, mut ask) catch {
+        elicitation.Error.Unsupported => mcp.Tool.Result.error("This tool requires a 2026-07-28 client with form elicitation support."),
+        elicitation.Error.InvalidResponse => mcp.Tool.Result.error("Expected an elicitation response"),
+        elicitation.Error.InvalidContent => mcp.Tool.Result.error("Accepted but no content was returned"),
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema."),
         UnknownSkill {} => mcp.Tool.Result.error("Unknown skill. Check resources/list for bundled skills."),
         mcp.Error { .. } => mcp.Tool.Result.error("Unable to encode the tool result."),
     }
     if result.is_error() {
         Log.write("error", "Tool execution failed", .Some(call.name.clone()))
+    } else if ask.is_some() {
+        Log.write("info", "Requested form input", .Some(call.name.clone()))
     } else {
         Log.write("info", "Tool executed", .Some(call.name.clone()))
     }

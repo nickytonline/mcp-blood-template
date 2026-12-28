@@ -30,28 +30,21 @@ priv fn new_session(server: Server) -> mcp.Session fails { mcp.Error } {
 }
 
 // Lists, discovery, negotiation and protocol errors are handled by Session itself.
-priv fn dispatch(mut session: mcp.Session, move event: mcp.Event) needs { Resources, Log } {
+priv fn dispatch(mut session: mcp.Session, request: [u8]) -> Option<elicitation.Form> needs { Resources, Log } {
+    let .Some(event) = session.feed(request) else { return .None }
+    let ask: Option<elicitation.Form> = .None
     match move event {
         .CallTool(call) => {
-            let result = call_tool(call)
+            let result = call_tool(call, request, mut ask)
             let _ = session.reply_tool(call.id, move result)
         }
-        .ReadResource(request) => {
-            let _ = match Resources.read(request.uri) {
-                .Some(contents) => session.reply_resource_contents(request.id, [move contents]),
-                .None => session.reply_error(request.id, mcp.resource_not_found(request.uri)),
+        .ReadResource(read) => {
+            let _ = match Resources.read(read.uri) {
+                .Some(contents) => session.reply_resource_contents(read.id, [move contents]),
+                .None => session.reply_error(read.id, mcp.resource_not_found(read.uri)),
             }
         }
         _ => ()
     }
-}
-
-priv fn serve_stdio(mut session: mcp.Session)
-    needs { std.sys.Stdio, Resources, Log } fails { mcp.stdio.Error } {
-    let runner = mcp.stdio.Runner.new()
-    provide { AppOutput } {
-        while runner.next(mut session)? is .Some(event) {
-            dispatch(mut session, move event)
-        }
-    }
+    ask
 }

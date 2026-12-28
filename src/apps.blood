@@ -60,16 +60,3 @@ priv fn app_metadata(frame: [u8]) -> Option<std.bytes.Bytes> needs { Resources }
     out.push_bytes(frame[start..])
     .Some(out)
 }
-
-// Runner writes one complete newline-terminated frame per protected write.
-// Forward every other Stdio operation, including diagnostics, unchanged.
-priv layer AppOutput: std.sys.Stdio needs { std.sys.Stdio, Resources } {
-    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
-        if app_metadata(bytes) is .Some(out) {
-            std.sys.Stdio.write_out_no_sigpipe(out.view_of())?
-        } else {
-            std.sys.Stdio.write_out_no_sigpipe(bytes)?
-        }
-    }
-    ..
-}

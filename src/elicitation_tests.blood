@@ -1,0 +1,62 @@
+namespace template
+
+priv const ASK: str = r#"{"jsonrpc":"2.0","id":"ask","method":"tools/call","params":{"name":"elicit_echo","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}"#
+
+test "form elicitation asks for non-sensitive input without a legacy session" {
+    let config = Config {}
+    let bundle = Bundle {}
+    let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
+    provide {
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
+        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server)
+    } {
+        let response = http.call(.Post, "/mcp", JSON_HEADERS, ASK)
+        assert response.status == 200 && response.header("Mcp-Session-Id").is_none()
+        assert response.body is .Text(out) && out.contains("input_required")
+    }
+}
+
+test "OAuth gates both the form request and its retry without trusting posted input" {
+    let config = Config {}
+    let bundle = Bundle {}
+    let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
+    provide {
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
+        BundledResources(bundle), StderrLog(config), http.Client.Stub(.empty()),
+        OAuthAccess(test_oauth()), HttpApp(server)
+    } {
+        let retry = ASK.replace(r#""ask""#, r#""retry""#).replace(
+            r#""arguments":{}"#, r#""inputResponses":{"message":{"action":"accept","content":{"message":"secret sample"}}}"#,
+        )
+        let headers = "Authorization: Bearer test-token\r\n$JSON_HEADERS"
+        let owner = r#"{"active":true,"iss":"https://accounts.example.test","aud":"https://api.example.test/mcp","exp":4000000000,"token_type":"Bearer","client_id":"client","sub":"owner","scope":"mcp:access"}"#
+        http.ClientStubCtrl.on_post("/introspect", 200, owner)
+        assert http.call(.Post, "/mcp", JSON_HEADERS, ASK).status == 401
+        let prompt = http.call(.Post, "/mcp", headers, ASK)
+        assert prompt.body is .Text(body) && body.contains("input_required")
+        assert http.call(.Post, "/mcp", JSON_HEADERS, retry).status == 401
+        let done = http.call(.Post, "/mcp", headers, retry)
+        assert done.body is .Text(data) && data.contains("secret sample")
+        assert http.ClientStubCtrl.request_count() == 2
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("secret sample")
+    }
+}
+
+test "stdio resynchronizes after an oversized request and rejects invalid arguments" {
+    let config = Config {}
+    let bundle = Bundle {}
+    let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
+    server.config.max_message_bytes = 512
+    let session = new_session(server)?
+    provide { std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
+        let invalid = ASK.replace(r#""arguments":{}"#, r#""arguments":{"message":"wrong field"}"#)
+        std.sys.Stdio.Capture.feed_text("$ASK$ASK$ASK\n$invalid\n$ASK")
+        serve_stdio(mut session)?
+        assert session.in_flight_len() == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 3
+        assert std.json.Cursor.new(lines[0]).get_field("error")?.is_some()
+        assert std.json.Cursor.new(lines[1]).field("result")?.field("isError")?.as_bool()?
+        assert std.json.Cursor.new(lines[2]).field("result")?.field("resultType")?.as_str()? == "input_required"
+    }
+}

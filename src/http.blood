@@ -21,15 +21,13 @@ priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64, owner: Princi
 }
 
 priv fn exchange(mut session: mcp.Session, body: [u8]) -> http.Response needs { Resources, Log } {
-    if session.feed(body) is .Some(event) {
-        dispatch(mut session, move event)
-    }
+    let ask = dispatch(mut session, body)
     // No subscriptions or progress. A POST yields one JSON reply or an accepted notification.
     let frames = session.take_outbound()
     if frames.is_empty() { return http.Response.empty(202) }
     if frames.len() != 1 { return http.Response.status(500) }
     let frame = frames.pop() ?? return http.Response.status(500)
-    let text = if app_metadata(frame.bytes.view_of()) is .Some(out) {
+    let text = if wire_result(body, frame.bytes.view_of(), ask) is .Some(out) {
         out.into_str_lossy()
     } else {
         frame.bytes.into_str_lossy()

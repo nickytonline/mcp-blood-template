@@ -155,7 +155,8 @@ test "discovery, tool schemas, annotations, errors and structured echo" {
         assert (try capabilities.get("extensions")).is_err()
         assert discovery.get("instructions")?.as_str() is .Some(text) && text.contains(SKILL)
         let tools = modern(port, "tools/list")?.get("tools")?
-        assert tools.len() == 2
+        assert tools.len() == 3
+        let _ = find_item(tools, "name", "elicit_echo")?
         let echo = find_item(tools, "name", "echo")?
         let _ = find_item(tools, "name", "skill_manifest")?
         assert echo.get("inputSchema")?.get("required")?.encode() == r#"["message"]"#

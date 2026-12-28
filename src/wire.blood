@@ -1,0 +1,79 @@
+namespace template
+
+// One projection point after Session validation, for both transports. The
+// original request is available here because Session hides clientCapabilities
+// and inputResponses. The frame excludes any stdio line terminator.
+priv fn wire_result(request: [u8], frame: [u8], ask: Option<elicitation.Form>) -> Option<std.bytes.Bytes>
+    needs { Resources } {
+    if ask is .Some(form) {
+        return elicitation.input_required(frame, form)
+    }
+    app_metadata(frame)
+}
+
+// In Blood 0.0.25 Runner.flush writes one complete frame and LF at a time.
+// Pass through stderr, read operations, broken pipes and unchanged frames.
+priv layer WireOutput(request: std.bytes.Bytes, ask: Option<elicitation.Form>): std.sys.Stdio
+    needs { std.sys.Stdio, Resources } {
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+        if !bytes.is_empty() && bytes[bytes.len() - 1] == '\n' {
+            if wire_result(request.view_of(), bytes[0..bytes.len() - 1], ask) is .Some(out) {
+                out.push_byte('\n')
+                std.sys.Stdio.write_out_no_sigpipe(out.view_of())?
+                return
+            }
+        }
+        std.sys.Stdio.write_out_no_sigpipe(bytes)?
+    }
+    ..
+}
+
+priv fn flush_request(mut runner: mcp.stdio.Runner, mut session: mcp.Session, move line: std.bytes.Bytes) -> bool
+    needs { std.sys.Stdio, Resources, Log } fails { mcp.stdio.Error } {
+    let ask = dispatch(mut session, line.view_of())
+    if !session.has_outbound() { return true }
+    provide { WireOutput(line, ask) } { runner.flush(mut session)? }
+}
+
+// Runner.next does not expose the request. Use the SDK's bounded line
+// framer for input and its Runner for output, including broken pipes.
+priv fn serve_stdio(mut session: mcp.Session)
+    needs { std.sys.Stdio, Resources, Log } fails { mcp.stdio.Error } {
+    let runner = mcp.stdio.Runner.new()
+    let framer = mcp.LineFramer.new(session.max_message_bytes()) catch {
+        mcp.Error { message, .. } => fail mcp.stdio.Error { kind: .InvalidConfig, message },
+    }
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in_max(mut chunk, mcp.stdio.DEFAULT_READ_CHUNK_BYTES) catch {
+            std.sys.IoError { kind, .. } => fail mcp.stdio.Error { kind: .Io, message: kind.message() },
+        }
+        if n == 0 { break }
+        let offset: u64 = 0
+        while offset < n {
+            match framer.feed(chunk.view_range(offset, n), mut line) {
+                .NeedMore => break,
+                .TooLong(consumed) => {
+                    offset += consumed
+                    session.reject_oversized()
+                    if !runner.flush(mut session)? { return }
+                }
+                .Line(consumed) => {
+                    offset += consumed
+                    let request = std.mem.replace(mut line, std.bytes.Bytes.new())
+                    if !flush_request(mut runner, mut session, move request)? { return }
+                }
+            }
+        }
+    }
+    match framer.finish_into(mut line) {
+        .Line => { let _ = flush_request(mut runner, mut session, move line)? }
+        .TooLong => {
+            session.reject_oversized()
+            let _ = runner.flush(mut session)?
+        }
+        .Empty => ()
+    }
+}

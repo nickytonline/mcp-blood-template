@@ -11,6 +11,10 @@ Use this guide when the connected server lists `echo` and `skill_manifest`. If t
 
 Call `echo` with `{"message":"Hello, Blood!"}`. Expect `structuredContent` to contain `{"echo":"Hello, Blood!"}`. The text block contains the same object as JSON. Use a non-sensitive message.
 
+## Ask for a message
+
+When the user wants to supply a non-sensitive message interactively and your client supports form elicitation on 2026-07-28, call `elicit_echo` with `{}`. Let the host present the form. Report the result, including an explicit decline or cancellation. Never invent a response or prompt again after the user declines. Use `echo` directly when the user already supplied the message.
+
 ## Verify the bundled skill
 
 1. Call `skill_manifest` with `{"name":"example-server"}` or read `skill://example-server/manifest.json` using `resources/read`.

@@ -1,0 +1,53 @@
+namespace template
+
+priv const MESSAGE_KEY: str = "message"
+
+@derive(std.Json)
+priv struct Accepted { message: str }
+
+@derive(std.Json)
+priv struct ElicitedEcho {
+    echo: Option<str>
+    @std.Json(omit_empty: true)
+    reason: Option<str> = .None
+}
+
+priv fn elicit_tool() -> mcp.Tool fails { mcp.Error } {
+    let input = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
+    let output = mcp.Schema.parse(r#"{
+        "type":"object","properties":{
+            "echo":{"type":["string","null"]},
+            "reason":{"type":"string","description":"Why no message was echoed"}
+        },"required":["echo"],"additionalProperties":false
+    }"#)?
+    mcp.Tool.new("elicit_echo", "Ask the user for a non-sensitive message to echo using a form.", move input)
+        .with_title("Elicit Echo")
+        .with_output_schema(move output)
+        .with_annotations(read_only())
+}
+
+priv fn elicit_echo(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
+    fails { std.json.Bad, mcp.Error, elicitation.Error } {
+    if call.arguments_raw != "{}" { return mcp.Tool.Result.error("elicit_echo takes no arguments.") }
+    match elicitation.answer<Accepted>(request, MESSAGE_KEY)? {
+        .Ask => {
+            let message = "What would you like to echo?"
+            let schema = std.json.Value.parse(r#"{
+                "type":"object",
+                "properties":{"message":{"type":"string","title":"Message","description":"A non-sensitive message to echo back"}},
+                "required":["message"]
+            }"#)?
+            ask = .Some(elicitation.Form { key: MESSAGE_KEY, message: message.clone(), requested_schema: schema })
+            // Session owns completion and the wire ID. The adapter projects
+            // this prompt into an input_required result before writing.
+            mcp.Tool.Result.text(message)
+        }
+        .Accept(content) => mcp.Tool.Result.structured(ElicitedEcho { echo: .Some(content.message) })?,
+        .Decline => mcp.Tool.Result.structured(ElicitedEcho {
+            echo: .None, reason: .Some("User declined to provide a message"),
+        })?,
+        .Cancel => mcp.Tool.Result.structured(ElicitedEcho {
+            echo: .None, reason: .Some("Elicitation was cancelled"),
+        })?,
+    }
+}

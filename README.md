@@ -1,6 +1,6 @@
 # MCP Blood Template
 
-Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, structured logs, bundled Agent Skills and [MCP Apps](#mcp-apps).
+Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Blood](https://github.com/anomalyco/blood). One binary serves HTTP by default and newline-delimited stdio with `--stdio`. This port of [mcp-typescript-template](https://github.com/nickytonline/mcp-typescript-template) keeps one catalog, typed tools, [form elicitation](#form-elicitation), structured logs, bundled Agent Skills and [MCP Apps](#mcp-apps).
 
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
@@ -103,7 +103,7 @@ For a host that launches from a different directory, use absolute paths in its M
 }
 ```
 
-The [stdio runner](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/stdio/runner.blood) handles line framing, EOF and broken pipes. Only JSON-RPC goes to stdout. For development, `blood run -- --stdio` also works.
+[The stdio adapter](src/wire.blood) uses Blood's bounded `mcp.LineFramer` for input and [`mcp.stdio.Runner.flush`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/stdio/runner.blood) for output and broken pipes. Only JSON-RPC goes to stdout. For development, `blood run -- --stdio` also works.
 
 ## Protocol and transport
 
@@ -121,15 +121,31 @@ The 2025 HTTP adapter keeps up to 128 in-memory sessions for 15 minutes of inact
 | Tool | Arguments | Successful structured value |
 | --- | --- | --- |
 | `echo` | `{"message":"hello"}` | `{"echo":"hello"}` |
+| `elicit_echo` | `{}` | Requests a form on 2026-07-28, then returns `{"echo":"hello"}` or `{"echo":null,"reason":"…"}` |
 | `skill_manifest` | `{"name":"example-server"}` | The entry URI, frontmatter and a `resources` array of URI, byte size and SHA-256 digest |
 
-Both tools publish object input/output schemas and the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
+All tools publish object input/output schemas and the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
 
 Read `skill://example-server/SKILL.md` and `skill://example-server/manifest.json` with `resources/read`. List them with `resources/list`. Modern cacheable results include `ttlMs: 300000` and `cacheScope: "public"` by default. The OAuth layer switches the MCP cache scope to `private`. The [skill guide](docs/AGENT_SKILLS.md) explains packaging, verification and trust.
 
+### Form elicitation
+
+`elicit_echo` shows [multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) over HTTP and stdio. The client declares [form support](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) on **each** request. The first reply has `resultType: "input_required"` and an `inputRequests.message` form. The host asks the user, then retries with a different ID and `params.inputResponses.message`. No server-side session or `requestState` is needed. Each HTTP round goes through the same access policy.
+
+Try both requests after `blood build -o server`.
+
+```sh
+./server --stdio <<'EOF'
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"elicit_echo","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"elicit_echo","arguments":{},"inputResponses":{"message":{"action":"accept","content":{"message":"Hello!"}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+EOF
+```
+
+For `decline` or `cancel` omit `content`. Both are successful outcomes. A 2025 client, a client lacking form support or a malformed answer receives a tool error. An empty `elicitation: {}` capability supports forms for compatibility. This example only asks for non-sensitive text. Treat every answer as untrusted input and never use it as authorization.
+
 ### Gaps in Blood 0.0.25
 
-- **Elicitation** is outside the [MCP core's supported surface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md). There is no `input_required` result or typed retry response. The template ships `skill_manifest` in place of `elicit_echo`. It uses `needs { Resources }` and a typed `UnknownSkill` failure.
+- **Elicitation** is outside the [MCP core's supported surface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/README.md). The local [Blood package](pkg/elicitation) handles typed retries. [The wire adapter](src/wire.blood) preserves the SDK response ID and server metadata when projecting an `input_required` result. Legacy server-initiated requests and URL mode are outside this implementation.
 - **MCP Apps metadata** needs a compatibility adapter until `mcp.Tool` accepts `_meta`. [The adapter](src/apps.blood) adds the binding to the catalog reply on both transports. External resource domains and device permissions are outside this example.
 - **Custom methods** cannot be registered in [Session](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/mcp/session.blood). The server advertises ordinary resources and leaves `io.modelcontextprotocol/skills` unadvertised. `skills/list` and `skills/get` return method-not-found. An extension needs discovery capability registration, request events and a typed reply API.
 
@@ -183,7 +199,9 @@ npm --prefix widgets test
 | File | Responsibility |
 | --- | --- |
 | [src/main.blood](src/main.blood) | Provide host effects, load configuration and select a transport. |
-| [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config`, dispatch events and serve stdio. |
+| [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config` and dispatch events. |
+| [src/wire.blood](src/wire.blood) | Provide the original request and SDK response to the same adapters on both transports. |
+| [src/elicitation.blood](src/elicitation.blood) and [pkg/elicitation](pkg/elicitation) | Define the echo form, check capabilities and decode typed answers. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |
 | [src/authorization.blood](src/authorization.blood) and [src/oauth.blood](src/oauth.blood) | Select public access or validate OAuth at the HTTP boundary. |
 | [oauth/cimd/](oauth/cimd/) | Compose the local client document and issuer policy for the OAuth demo. |
@@ -192,7 +210,7 @@ npm --prefix widgets test
 | [src/apps.blood](src/apps.blood) | Load registered tools’ HTML from disk and attach `ui://` links. |
 | [src/config.blood](src/config.blood) and [src/logger.blood](src/logger.blood) | Validate environment and CLI input and log JSON to stderr. |
 
-To adapt the template, change the package name and version in `package.blood` and the matching server defaults in `src/config.blood`. Keep `entry` aligned with the Blood namespace. Follow the [tool authoring guide](.agents/skills/create-mcp-tool/SKILL.md), replace the [example skill](skills/example-server/SKILL.md) and update its tests. The dependencies in `package.lock` resolve to the compiler's release tag.
+To adapt the template, change the package name and version in `package.blood` and the matching server defaults in `src/config.blood`. Keep `entry` aligned with the Blood namespace. Follow the [tool authoring guide](.agents/skills/create-mcp-tool/SKILL.md), replace the [example skill](skills/example-server/SKILL.md) and update its tests. [workspace.blood](workspace.blood) pins the compiler and grants dependencies their capabilities. The dependencies in `package.lock` resolve to the compiler's release tag.
 
 ## Docker
 
