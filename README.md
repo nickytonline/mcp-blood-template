@@ -4,6 +4,12 @@ Build a [Model Context Protocol](https://modelcontextprotocol.io/) server in [Bl
 
 The bundled demo, **Blood Lab**, runs fictional tests. Check the server’s pulse, choose a test in your MCP client and watch a result arrive 20 seconds later. All sample data is simulated. Never enter personal or medical information.
 
+[![Watch the Blood Lab demo. A blood bag labeled MCP sits beside a floating red drop.](docs/images/blood-lab.jpg)][blood-lab-demo]
+
+[Watch Blood Lab in OpenCode (1:42)][blood-lab-demo]
+
+[blood-lab-demo]: https://v19--blood-type-mcp.netlify.app/
+
 > Blood 0.0.25 is pre-alpha. Its cryptography and TLS are unaudited. Use this template for development. The default HTTP server binds to loopback without authentication or TLS. The [optional OAuth demo](#optional-oauth) runs over HTTPS.
 
 ## Run locally
@@ -53,6 +59,8 @@ With the HTTP server running, register the server in the project where you want 
 opencode mcp add blood-lab --url http://127.0.0.1:3000/mcp
 opencode
 ```
+
+To see the interactive widget from the video, [build the widget](#mcp-apps) and restart Blood. In the project's `opencode.json`, set `experimental.mcp_apps` to `true` for OpenCode Desktop 2.6.7. Open the project in the desktop app and ask “Can you check Blood Lab’s pulse?” When OpenCode calls `check_pulse`, the widget appears below the call.
 
 Try these prompts in separate conversations.
 
