@@ -133,3 +133,29 @@ test "concurrent push streams deliver correlated events and heartbeats while HTT
         let _ = request(port, "GET", "/health", 200)?
     }
 }
+
+test "graceful shutdown completes an active stream before draining HTTP sockets" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer std.sys.IoChild.abort(move child)
+        let client = listen(port, "lab.pulse", PULSE_FIELDS)?
+        defer std.sys.IoChild.abort(move client)
+        let buffer = std.bytes.Bytes.new()
+        let _ = read_event(mut client, mut buffer, "active")?
+        std.sys.Process.kill(child.pid().to_u64(), 15)?
+        while client.read_stdout_within(mut buffer, 3_000_000_000)? != 0 {}
+        let complete = false
+        for line in buffer.to_str()?.lines() {
+            let data = std.text.strip_prefix(line, "data: ") ?? continue
+            let frame = std.json.Value.parse(data)?
+            if (try frame.get("result")) is .Ok(result) {
+                assert frame.get("id")?.as_str() is .Some("request-1")
+                assert result.get("resultType")?.as_str() is .Some("complete")
+                assert result.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
+                complete = true
+            }
+        }
+        assert complete
+    }
+}

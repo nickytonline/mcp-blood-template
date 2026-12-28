@@ -83,9 +83,9 @@ priv fn reset_gap(mut feed: Feed, wall: u64) -> bool {
 }
 
 priv fn send_due(mut s: Subscription, conn: http.ConnId, mut reactor: http.Reactor, sockets: http.SocketTransport,
-                 ms: u64, wall: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+                 ms: u64, wall: u64, stopping: bool) -> bool needs { std.sys.Net, std.sys.Poll } {
     if !reactor.is_stream_alive(conn) { return false }
-    if reactor.is_draining() || (s.expires_at > 0 && wall / 1_000 >= s.expires_at.to_u64()) {
+    if stopping || (s.expires_at > 0 && wall / 1_000 >= s.expires_at.to_u64()) {
         let out = std.bytes.Bytes.new()
         jsonrpc.encode_result_into(s.meta.id, events.Complete { _meta: s.meta.clone() }, mut out)
         let _ = push(mut reactor, sockets, conn, out.into_str_lossy(), ms)
@@ -131,20 +131,25 @@ priv fn serve_streams(listener: std.os.Fd, signals: std.sys.SignalWatcher)
         let (cycle, reactor, sockets) = http.SignalCycle.open(listener, signals, options)?
         defer { cycle.close(mut reactor); reactor.close_sockets(sockets) }
         while !reactor.is_drained() && !std.tasks.scope_cancelled() {
-            let now = cycle.begin(mut reactor, mut sockets, signals)?
-            reactor.dispatch_stream_service_sockets(sockets, router, now)?
-            if cycle.due(reactor, now.ms).is_some() || reactor.is_draining() {
-                let wall = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+            // SignalCycle.begin drains SSE sockets immediately. Take the wait
+            // explicitly so the terminal JSON-RPC result can be queued first.
+            reactor.wait_until(std.sys.Clock.now() / 1_000_000, options.tick_ms)?
+            let time = std.sys.Clock.wall()
+            let now = http.Now { ms: std.sys.Clock.now() / 1_000_000, date: http.date_header(time) }
+            let stopping = !reactor.is_draining() && std.sys.Signals.try_recv(signals)? is .Some(_)
+            if !stopping { reactor.dispatch_stream_service_sockets(sockets, router, now)? }
+            if stopping || cycle.due(reactor, now.ms).is_some() {
+                let wall = time.ns.to_u64() / 1_000_000
                 std.sync.Shared.with_mutex(live, { mut items =>
                     for i in 0..items.len() {
                         let conn = items[i].connection
-                        if !send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall) {
-                            let _ = reactor.close_stream_sockets(sockets, conn)
-                        }
+                        let keep = send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall, stopping)
+                        if !keep && !stopping { let _ = reactor.close_stream_sockets(sockets, conn) }
                     }
                 })
             }
-            cycle.end(mut reactor, mut sockets, now, .Continue)
+            let action: http.TickAction = if stopping { .Stop } else { .Continue }
+            cycle.end(mut reactor, mut sockets, now, action)
         }
     }
 }
