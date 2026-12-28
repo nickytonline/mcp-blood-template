@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/client";
 
 const app = new App({ name: "Check Pulse", version: "0.1.0" });
 const root = document.documentElement;
-const label = document.querySelector("textarea")!;
+const label = document.querySelector("input")!;
 const output = document.querySelector("output")!;
 const compose = document.querySelector<HTMLElement>("#compose")!;
 const status = document.querySelector("#status")!;
@@ -82,6 +82,13 @@ async function perform(control: HTMLButtonElement, task: () => Promise<void>) {
     control.disabled = false;
   }
 }
+
+// Use the host bridge even when the iframe sandbox disallows form submission.
+label.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  if (!event.repeat) button("run").click();
+});
 
 button("run").onclick = () => {
   const text = label.value;

@@ -34,8 +34,8 @@
     #round-trip { color: var(--muted); margin-left: auto }
     time { font: 12px ui-monospace, monospace; color: var(--muted) }
     #compose { margin-top: 16px }
-    textarea, button { font: inherit; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 9px; padding: 9px 12px }
-    textarea { resize: vertical; flex: 1 1 150px; min-width: 0; height: 42px; min-height: 42px; font-size: 16px }
+    input, button { font: inherit; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 9px; padding: 9px 12px }
+    input { flex: 1 1 150px; min-width: 0; height: 42px; font-size: 16px }
     button { cursor: pointer; font-weight: 550; white-space: nowrap }
     button:hover { background: var(--paper); border-color: var(--signal) }
     button:disabled { opacity: .55; cursor: wait }
@@ -66,7 +66,7 @@
     </section>
     <p id="hint">Call check_pulse to see server liveness, uptime, the server clock and your optional label.</p>
     <div id="compose" hidden>
-      <textarea rows="1" aria-label="Label" placeholder="Optional server pulse label"></textarea>
+      <input type="text" aria-label="Label" placeholder="Optional server pulse label" enterkeyhint="go">
       <button id="run">Check pulse</button>
     </div>
     <footer hidden>

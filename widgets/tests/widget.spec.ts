@@ -50,17 +50,29 @@ async function openHost(page: Page, query = "") {
   await page.addScriptTag({ content: script });
   await expect.poll(() => page.evaluate(() => window.__e2e.error ?? window.__e2e.ready)).toBe(true);
   const frame = page.frameLocator("#widget-frame");
-  await expect(frame.locator("output")).toHaveText("Lab console");
+  const expectedLabel = new URLSearchParams(query).get("label") ?? "Lab console";
+  await expect(frame.locator("output")).toHaveJSProperty("textContent", expectedLabel);
   await expect(frame.locator("#pulse")).toHaveText("Alive");
   await expect(frame.locator("#uptime")).toHaveText(/^Uptime \d+.*s$/);
   await expect(frame.locator("#round-trip")).toBeEmpty();
   return frame;
 }
 
+test("pulse label uses a single-line input and submits on Enter", async ({ page }) => {
+  const initial = "Two lines\nfrom the host";
+  const frame = await openHost(page, "?label=" + encodeURIComponent(initial));
+  const label = frame.getByRole("textbox", { name: "Label" });
+  await expect(label).toHaveJSProperty("type", "text");
+  await label.fill("Probe");
+  await label.press("Enter");
+  await expect(frame.locator("output")).toHaveText("Probe");
+  await expect(label).toHaveValue("");
+});
+
 test("MCP resource renders the result and can call Blood through the host", async ({ page }, info) => {
   const frame = await openHost(page);
   await frame.locator("main").screenshot({ path: info.outputPath("pulse.png") });
-  const text = '<img src=x onerror="alert(1)"> 🩸\nNew line';
+  const text = '<img src=x onerror="alert(1)"> 🩸';
   await frame.getByLabel("Label", { exact: true }).fill(text);
   await frame.locator("#run").click();
   await expect(frame.locator("output")).toHaveJSProperty("textContent", text);
