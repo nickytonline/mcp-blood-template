@@ -50,7 +50,8 @@ test "HTTP routes health, modern calls and legacy sessions through the same serv
         assert health.status == 200 && health.body is .Text(body) && body == r#"{"status":"ok"}"#
         assert http.call(.Get, "/mcp").status == 405
         assert http.call(.Post, "/mcp", JSON_HEADERS, "{").status == 400
-        let modern = http.call(.Post, "/mcp", JSON_HEADERS, MODERN)
+        let call = "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: check_pulse\r\n"
+        let modern = http.call(.Post, "/mcp", "$call$JSON_HEADERS", MODERN)
         assert modern.status == 200 && modern.header("Mcp-Session-Id").is_none()
         assert modern.body is .Text(out) && out.contains("structuredContent") && out.contains("modern")
         let init = http.call(.Post, "/mcp", JSON_HEADERS, INIT)

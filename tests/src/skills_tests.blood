@@ -54,11 +54,11 @@ test "extension methods reject invalid URIs and cursors and preserve protocol er
             rpc("resources/directory/read", "\"uri\":\"$SKILL\""),
             rpc("resources/directory/read", r#""uri":"skill://unknown""#),
         ] {
-            let answer = request(port, "POST", "/mcp", 200, bad)?
+            let answer = request(port, "POST", "/mcp", 200, bad, mirrored_headers(bad)?)?
             assert std.json.Value.parse(answer.body)?.get("error")?.get("code")?.as_i64() == .Some(-32602)
         }
         let invalid = rpc("skills/list", r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#, false)
-        let answer = request(port, "POST", "/mcp", 200, invalid)?
+        let answer = request(port, "POST", "/mcp", 200, invalid, mirrored_headers(invalid)?)?
         assert std.json.Value.parse(answer.body)?.get_view("error").is_some()
     }
 }

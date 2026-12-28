@@ -91,10 +91,23 @@ priv fn rpc(method: str, fields: str = "", modern: bool = true) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":\"request-1\",\"method\":\"$method\",\"params\":{$params}}"
 }
 
+priv fn mirrored_headers(body: str) -> Vec<str> fails { std.json.Bad, NotFound } {
+    let frame = std.json.Value.parse(body)?
+    let method = frame.get("method")?.as_str() ?? fail NotFound {}
+    let headers = ["MCP-Protocol-Version: 2026-07-28", "Mcp-Method: $method"]
+    if method == "tools/call" || method == "resources/read" || method == "prompts/get" {
+        let key = if method == "resources/read" { "uri" } else { "name" }
+        let value = frame.get("params")?.get(key)?.as_str() ?? fail NotFound {}
+        headers.push("Mcp-Name: $value")
+    }
+    headers
+}
+
 priv fn modern(port: u16, method: str, fields: str = "") -> std.json.Value
     needs { std.sys.Process, std.test.Asserts }
     fails { std.sys.IoError, std.sys.Nonzero, NotFound, std.json.Bad } {
-    let reply = request(port, "POST", "/mcp", 200, rpc(method, fields), ["MCP-Protocol-Version: 2026-07-28"])?
+    let body = rpc(method, fields)
+    let reply = request(port, "POST", "/mcp", 200, body, mirrored_headers(body)?)?
     assert reply_header(reply, "Mcp-Session-Id").is_none()
     let data = std.json.Value.parse(reply.body)?
     assert data.get("id")?.as_str() is .Some("request-1")
@@ -221,9 +234,10 @@ test "skills/get and resources/read agree with the original file and OpenSSL dig
         let lookup = modern(port, "skills/get", "\"uri\":\"$SKILL\"")?
         assert lookup.get("skill")? == manifest
         let missing = rpc("resources/read", r#""uri":"skill://monitor-pulse/../.env""#)
-        let error = request(port, "POST", "/mcp", 200, missing)?
+        let error = request(port, "POST", "/mcp", 200, missing, mirrored_headers(missing)?)?
         assert std.json.Value.parse(error.body)?.get("error")?.get("code")?.as_i64() is .Some(-32602)
-        let unsupported = request(port, "POST", "/mcp", 200, rpc("skills/unknown"))?
+        let unknown = rpc("skills/unknown")
+        let unsupported = request(port, "POST", "/mcp", 404, unknown, mirrored_headers(unknown)?)?
         assert std.json.Value.parse(unsupported.body)?.get("error")?.get("code")?.as_i64() is .Some(-32601)
     }
 }

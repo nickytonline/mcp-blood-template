@@ -1,31 +1,8 @@
 namespace template
 
-priv fn check_event_headers(req: http.Request, method: str, params: std.json.Cursor)
-    fails { jsonrpc.RpcError } {
-    let mismatch = jsonrpc.RpcError.new(-32020, "Header mismatch for Events request")
-    if req.header("MCP-Protocol-Version") != .Some("2026-07-28") ||
-        (req.header("Mcp-Method") ?? "") != method ||
-        duplicate_header(req, "MCP-Protocol-Version") || duplicate_header(req, "Mcp-Method") ||
-        duplicate_header(req, "Mcp-Name") {
-        fail mismatch
-    }
-    let name = req.header("Mcp-Name")
-    if method == "events/list" {
-        if name.is_some() { fail mismatch }
-        return
-    }
-    let invalid = jsonrpc.RpcError.invalid_params("Missing or invalid event name")
-    let field = params.field("name") ?? fail invalid
-    let expected = field.as_str() ?? fail invalid
-    let actual = events.decode_name(name ?? fail mismatch) ?? fail mismatch
-    if actual != expected { fail mismatch }
-}
-
-priv fn event_result(server: Server, req: http.Request, method: str, request: jsonrpc.RequestView,
+priv fn event_result(server: Server, request: jsonrpc.RequestView,
                      id: jsonrpc.Id, expires_at: i64) -> jsonrpc.Response
     needs { std.sys.Clock } fails { jsonrpc.RpcError, StartStream } {
-    let params = std.json.Cursor.new(request.params_raw)
-    check_event_headers(req, method, params)?
     let action = events.route(request, server.events, server.config.server)?
     let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000
     match move action {
@@ -41,40 +18,23 @@ priv fn event_result(server: Server, req: http.Request, method: str, request: js
     }
 }
 
-// Preserve HeaderMismatch for an unknown version header over an otherwise
-// valid modern Events body. Other calls keep the transport's version policy.
-priv fn is_modern_event(req: http.Request) -> bool {
-    let request = jsonrpc.parse_request_view(req.body_bytes()) ?? return false
-    modern_event_method(request).is_some()
-}
-
-priv fn modern_event_method(request: jsonrpc.RequestView) -> Option<str> {
-    let method = request.method_str() ?? return .None
-    if !events.recognizes(method) { return .None }
-    let params = std.json.Cursor.new(request.params_raw)
-    let meta = params.field("_meta") ?? return .None
-    let version = meta.field("io.modelcontextprotocol/protocolVersion") ?? return .None
-    if (version.as_str() ?? "") != "2026-07-28" { return .None }
-    .Some(method)
-}
-
 // Only claim a known method after Session accepted the envelope and modern
 // metadata and returned MethodNotFound. All other core outcomes pass through.
 priv fn event_response(server: Server, req: http.Request, expires_at: i64) -> Option<http.Response>
     needs { std.sys.Clock } fails { StartStream } {
     let request = jsonrpc.parse_request_view(req.body_bytes()) ?? return .None
-    let method = modern_event_method(request) ?? return .None
+    if !events.recognizes(request.method_str() ?? return .None) || protocol_version(request) != .Some("2026-07-28") {
+        return .None
+    }
     let raw_id = request.id ?? return .None
     let id = raw_id.to_id() ?? return .None
-    let status: u16 = 200
-    let response = event_result(server, req, method, request, id, expires_at) catch {
+    let response = event_result(server, request, id, expires_at) catch {
         jsonrpc.RpcError { code, message, data } => {
-            if code == -32020 { status = 400 }
             jsonrpc.Response.err(id, jsonrpc.RpcError { code, message, data })
         },
         StartStream { stream } => fail StartStream { stream },
     }
     let text = jsonrpc.encode_response(response) ?? return .Some(http.Response.status(500))
-    .Some(http.Response.text(status, move text).with_content_type("application/json")
+    .Some(http.Response.text(200, move text).with_content_type("application/json")
         .with_header("Cache-Control", "no-store"))
 }

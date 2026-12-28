@@ -1,0 +1,48 @@
+namespace template
+
+// Every modern HTTP route goes through this check before feeding Session.
+// The core still owns JSON-RPC errors, negotiation and method dispatch.
+priv fn protocol_version(request: jsonrpc.RequestView) -> Option<str> {
+    let params = std.json.Cursor.new(request.params_raw)
+    let meta = params.field("_meta") ?? return .None
+    let version = meta.field("io.modelcontextprotocol/protocolVersion") ?? return .None
+    .Some(version.as_str() ?? return .None)
+}
+
+priv fn mirrors(req: http.Request, request: jsonrpc.RequestView, method: str, version: str) -> bool {
+    if req.header("MCP-Protocol-Version") != .Some(version.clone()) ||
+        req.header("Mcp-Method") != .Some(method.clone()) ||
+        duplicate_header(req, "MCP-Protocol-Version") || duplicate_header(req, "Mcp-Method") ||
+        duplicate_header(req, "Mcp-Name") { return false }
+    let field = match method {
+        "resources/read" => "uri",
+        "tools/call" | "prompts/get" | "events/poll" | "events/stream" |
+        "events/subscribe" | "events/unsubscribe" => "name",
+        _ => return req.header("Mcp-Name").is_none(),
+    }
+    let params = std.json.Cursor.new(request.params_raw)
+    let value = params.field(field) ?? return false
+    let expected = value.as_str() ?? return false
+    let actual = events.decode_name(req.header("Mcp-Name") ?? return false) ?? return false
+    actual == expected
+}
+
+priv fn header_error(req: http.Request) -> Option<http.Response> {
+    let request = jsonrpc.parse_request_view(req.body_bytes()) ?? return .None
+    let method = request.method_str() ?? return .None
+    let version = protocol_version(request)
+    let header = req.header("MCP-Protocol-Version")
+    let session = req.header("Mcp-Session-Id").is_some()
+    // A legacy session is established without modern _meta. Do not let a
+    // session ID bypass checks on a modern body.
+    if version.is_none() && (method == "initialize" || session) && header != .Some("2026-07-28") {
+        if header is .Some(value) && mcp.Version.parse(value).is_none() { return .Some(http.Response.status(400)) }
+        return .None
+    }
+    if version is .Some(value) && mirrors(req, request, method, value) { return .None }
+    let id = if request.id is .Some(raw) { raw.to_id() ?? return .None } else { jsonrpc.Id.Null }
+    let error = jsonrpc.RpcError.new(-32020, "HTTP headers do not match MCP request")
+    let text = jsonrpc.encode_response(jsonrpc.Response.err(id, error)) ?? return .Some(http.Response.status(500))
+    .Some(http.Response.text(400, move text).with_content_type("application/json")
+        .with_header("Cache-Control", "no-store"))
+}

@@ -52,7 +52,9 @@ priv fn exchange(mut session: mcp.Session, req: http.Request, server: Server, ex
         error.field("code")?.as_i64()?
     })
     if stateless && code is .Ok(-32601) && event_response(server, req, expires_at)? is .Some(answer) { return answer }
-    let status: u16 = if code is .Ok(-32700) || code is .Ok(-32600) { 400 } else { 200 }
+    let status: u16 = if code is .Ok(-32700) || code is .Ok(-32600) || code is .Ok(-32022) { 400 }
+        else if stateless && code is .Ok(-32601) { 404 }
+        else { 200 }
     http.Response.text(status, move text).with_content_type("application/json")
 }
 
@@ -111,10 +113,7 @@ priv layer HttpApp(server: Server): Endpoint needs { Authorization, Uptime, Reso
                 return http.Response.status(415)
             }
         }
-        if req.header("MCP-Protocol-Version") is .Some(version) && mcp.Version.parse(version).is_none() &&
-            !is_modern_event(req) {
-            return http.Response.status(400)
-        }
+        if !deleting && header_error(req) is .Some(error) { return error }
         let now = std.sys.Clock.now()
         if req.header("Mcp-Session-Id") is .Some(id) {
             let entry = std.sync.Shared.with_mutex(sessions, { mut items =>

@@ -14,7 +14,7 @@ priv fn round_trip(port: u16, id: str, answers: str = "", caps: str = FORM_CAPS)
     needs { std.sys.Process, std.test.Asserts }
     fails { std.sys.IoError, std.sys.Nonzero, NotFound, std.json.Bad } {
     let body = elicit(id, answers, caps)
-    let reply = request(port, "POST", "/mcp", 200, body, ["MCP-Protocol-Version: 2026-07-28"])?
+    let reply = request(port, "POST", "/mcp", 200, body, mirrored_headers(body)?)?
     assert reply_header(reply, "Mcp-Session-Id").is_none()
     let data = std.json.Value.parse(reply.body)?
     assert data.get("id")?.as_str() == .Some(id.clone())

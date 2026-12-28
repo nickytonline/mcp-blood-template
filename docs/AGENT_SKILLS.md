@@ -15,7 +15,7 @@ Each skill may include up to 512 regular files and 16 MiB of raw data. Markdown,
 
 ## Try the extension
 
-The [Skills beta](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) targets `2026-07-28`. Use the same request bodies over HTTP after authorization. All parameters below are per request. Neither a handshake nor state from earlier requests is required.
+The [Skills beta](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) targets `2026-07-28`. Over HTTP, send the same bodies after authorization. Include `MCP-Protocol-Version: 2026-07-28` and an `Mcp-Method` header matching the request. For `resources/read`, also set `Mcp-Name` to the URI. All parameters below are per request. Neither a handshake nor state from earlier requests is required.
 
 ```sh
 ./server --stdio <<'EOF'

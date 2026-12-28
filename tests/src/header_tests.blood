@@ -1,0 +1,43 @@
+namespace transport
+
+test "modern HTTP rejects missing, duplicate or inconsistent routing headers before dispatch" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        let call = rpc("tools/call", r#""name":"check_pulse","arguments":{}"#)
+        let method = "Mcp-Method: tools/call"
+        let name = "Mcp-Name: check_pulse"
+        let cases: Vec<Vec<str>> = [
+            [], [method.clone(), name.clone()], [EVENT_VERSION, name.clone()], [EVENT_VERSION, method.clone()],
+            ["MCP-Protocol-Version: 2025-11-25", method.clone(), name.clone()],
+            [EVENT_VERSION, EVENT_VERSION, method.clone(), name.clone()],
+            [EVENT_VERSION, "Mcp-Method: tools/Call", name.clone()],
+            [EVENT_VERSION, method.clone(), method.clone(), name.clone()],
+            [EVENT_VERSION, method.clone(), name.clone(), "MCP-NAME: check_pulse"],
+            [EVENT_VERSION, method.clone(), "Mcp-Name: different"],
+            [EVENT_VERSION, method.clone(), "Mcp-Name: =?base64?%%%?="],
+        ]
+        for headers in cases {
+            let bad = request(port, "POST", "/mcp", 400, call, headers)?
+            assert rpc_error(bad)? == -32020
+            assert std.json.Value.parse(bad.body)?.get("id")?.as_str() is .Some("request-1")
+        }
+        let encoded = "mcp-name: =?base64?${std.enc.base64_str("check_pulse", .Standard)}?="
+        let ok = request(port, "POST", "/mcp", 200, call, [EVENT_VERSION, method.clone(), encoded])?
+        assert std.json.Value.parse(ok.body)?.get("result")?.get("structuredContent")?.get("pulse")?.as_str() is .Some("alive")
+        let read = rpc("resources/read", "\"uri\":\"$SKILL\"")
+        let wrong = request(port, "POST", "/mcp", 400, read, [EVENT_VERSION, "Mcp-Method: resources/read", "Mcp-Name: ui://pulse"])?
+        assert rpc_error(wrong)? == -32020
+        for op in ["server/discover", "tools/list", "skills/list", "resources/list"] {
+            assert rpc_error(request(port, "POST", "/mcp", 400, rpc(op), [EVENT_VERSION])?)? == -32020
+            assert rpc_error(request(port, "POST", "/mcp", 400, rpc(op), [EVENT_VERSION, "Mcp-Method: $op", name.clone()])?)? == -32020
+        }
+        let future = rpc("tools/list").replace("2026-07-28", "2099-01-01")
+        let unsupported = request(port, "POST", "/mcp", 400, future, ["MCP-Protocol-Version: 2099-01-01", "Mcp-Method: tools/list"])?
+        assert rpc_error(unsupported)? == -32022
+        let data = std.json.Value.parse(unsupported.body)?
+        assert data.get("id")?.as_str() is .Some("request-1")
+        assert data.get("error")?.get("data")?.get("supported")?.at(0)?.as_str() is .Some("2026-07-28")
+    }
+}
