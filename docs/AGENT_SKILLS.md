@@ -7,9 +7,9 @@ The server scans `SKILLS_DIR` once at startup. The default is `skills/`. The sep
 1. Create `skills/<name>/SKILL.md`. Use 1–64 lowercase letters, digits and single hyphens. Start and end with a letter or digit.
 2. Give the file YAML frontmatter delimited by `---` lines. Set `name` to the directory name. Write a nonblank `description` of up to 1024 characters that explains when to use the skill.
 3. Add supporting files under the same directory. Paths are sorted and percent-encoded in URIs. Hidden entries and symlinks are skipped. The root filename `manifest.json` is reserved for generated metadata.
-4. Restart the process or rebuild the container. Verify the skill with `resources/list` and `resources/read`.
+4. Restart the process or rebuild the container. Verify the manifest with `skills/list` and `skills/get`, then retrieve each file with `resources/read`.
 
-Each skill may include up to 512 regular files and 16 MiB of raw data. Markdown, JSON and TXT files must be UTF-8. Other files use base64 blob contents. Missing or malformed documents fail startup. To publish none, keep an empty directory (or a hidden `.gitkeep`). The server then omits the Skills extension. Other resources, including widgets, remain available. Remove the example manifest tool when it no longer serves a purpose.
+Each skill may include up to 512 regular files and 16 MiB of raw data. Markdown, JSON and TXT files must be UTF-8. Other files use base64 blob contents. Missing or malformed documents fail startup. To publish none, keep an empty directory (or a hidden `.gitkeep`). The server then omits the Skills extension. Other resources, including widgets, remain available.
 
 ## Try the extension
 
@@ -37,9 +37,9 @@ This template serves static bundles. It preserves extra YAML fields, including n
 
 ## Retrieve and verify
 
-On `2026-07-28` use `server/discover`. On a 2025 connection use `initialize`. The instructions include each document URI. Both eras support ordinary MCP resources. The named tool is a convenience for clients that only expose tools.
+On `2026-07-28` use `server/discover`. On a 2025 connection use `initialize`. The instructions include each document URI. Both eras support ordinary MCP resources.
 
-1. Find `skill://example-server/manifest.json` via `resources/list`. Read it using `resources/read` with `{"uri":"skill://example-server/manifest.json"}`, adding the usual modern metadata when required. Parse `contents[0].text` as JSON. Alternatively call `skill_manifest` with `{"name":"example-server"}` and use `structuredContent`.
+1. Discover the skill with `skills/list` and use `skills/get` with `{"uri":"skill://example-server/SKILL.md"}` for the manifest. Use `result.skill`. If the client lacks extension support, use `resources/list` and read `skill://example-server/manifest.json` with `resources/read`. Parse `contents[0].text` as JSON.
 2. The manifest gives the entry `uri`, `frontmatter.name`, `frontmatter.description` and a `resources` array. Each entry has `uri`, `size` in bytes and `digest` in the form `sha256:<lowercase hex>`. The generated manifest excludes itself.
 3. Read only the exact URI of a file you need, when you need it. Encode text as UTF-8 without changing whitespace, or decode the blob from base64. Compare length and SHA-256 against the manifest. The [Blood transport tests](../tests/src/transport_tests.blood) check the digest independently with `openssl dgst -sha256`.
 4. Compare all parsed frontmatter with the held entry. Stop on any mismatch, refresh the manifest and require fresh approval for changed contents. Unknown resource URIs return `-32002` on 2025 requests and `-32602` on 2026 requests.

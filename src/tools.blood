@@ -2,14 +2,31 @@ namespace template
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct EchoArgs { message: str }
+priv struct CheckPulseArgs { label: str = "" }
 
 @derive(std.Json)
-priv struct EchoOutput { echo: str }
+@std.Json(rename_all: "camelCase")
+priv struct PulseOutput {
+    uptime_ms: u64
+    pulse: str = "alive"
+    label: str
+    timestamp_ms: u64
+}
 
-@derive(std.Json)
-@std.Json(deny_unknown_fields)
-priv struct ManifestArgs { name: str }
+priv shareable service Uptime {
+    fn milliseconds() -> u64
+}
+
+// Capture one monotonic origin before configuration and transport setup.
+priv layer ProcessUptime(started_ns: u64): Uptime needs { std.sys.Clock } {
+    fn milliseconds() -> u64 { (std.sys.Clock.now() - started_ns) / 1_000_000 }
+}
+
+priv fn check_pulse(args: CheckPulseArgs) -> mcp.Tool.Result
+    needs { Uptime, std.sys.Clock } fails { mcp.Error } {
+    let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+    mcp.Tool.Result.structured(PulseOutput { label: args.label.clone(), timestamp_ms: ms, uptime_ms: Uptime.milliseconds() })?
+}
 
 priv fn read_only() -> mcp.Tool.Annotations {
     mcp.Tool.Annotations {
@@ -20,66 +37,36 @@ priv fn read_only() -> mcp.Tool.Annotations {
 }
 
 priv fn register_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
-    let echo_input = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"message":{"type":"string","description":"The message to echo back"}},"required":["message"],"additionalProperties":false}"#,
+    let pulse_input = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"label":{"type":"string","description":"Optional non-sensitive label for this check","default":""}},"additionalProperties":false}"#,
     )?
-    let echo_output = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"echo":{"type":"string"}},"required":["echo"],"additionalProperties":false}"#,
-    )?
-    let manifest_input = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"name":{"type":"string","description":"Bundled skill name, e.g. example-server"}},"required":["name"],"additionalProperties":false}"#,
-    )?
-    let manifest_output = mcp.Schema.parse(r#"{
-        "type":"object",
-        "properties":{
-            "uri":{"type":"string"},
-            "frontmatter":{
-                "type":"object",
-                "properties":{"name":{"type":"string"},"description":{"type":"string"}},
-                "required":["name","description"]
-            },
-            "resources":{"type":"array","items":{
-                "type":"object",
-                "properties":{"uri":{"type":"string"},"size":{"type":"integer","minimum":0},"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}},
-                "required":["uri","size","digest"]
-            }}
-        },
-        "required":["uri","frontmatter","resources"]
+    let pulse_output = mcp.Schema.parse(r#"{
+        "type":"object","properties":{
+            "pulse":{"type":"string","const":"alive"},
+            "label":{"type":"string"},
+            "uptimeMs":{"type":"integer","minimum":0,"description":"Elapsed milliseconds since server startup"},
+            "timestampMs":{"type":"integer","description":"Server time in Unix milliseconds"}
+        },"required":["pulse","label","timestampMs","uptimeMs"],"additionalProperties":false
     }"#)?
     let tools = [
-        mcp.Tool.new("echo", "Echo back the provided message.", move echo_input)
-            .with_title("Echo")
-            .with_output_schema(move echo_output)
+        mcp.Tool.new("check_pulse", "Check server liveness and report uptime and server time with an optional label.", move pulse_input)
+            .with_title("Check Pulse")
+            .with_output_schema(move pulse_output)
             .with_annotations(read_only()),
         elicit_tool()?,
-        mcp.Tool.new("skill_manifest", "List files and SHA-256 digests for a bundled skill.", move manifest_input)
-            .with_title("Skill manifest")
-            .with_output_schema(move manifest_output)
-            .with_annotations(read_only()),
     ]
     lab_tools(mut tools)?
     tools
 }
 
 priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
-    needs { Resources, std.sys.Clock, std.sys.Random } fails { std.json.Bad, mcp.Error, UnknownSkill, elicitation.Error } {
+    needs { Uptime, std.sys.Clock, std.sys.Random } fails { std.json.Bad, mcp.Error, elicitation.Error } {
     match call.name {
-        "echo" => {
-            let args = call.decode<EchoArgs>()?
-            mcp.Tool.Result.structured(EchoOutput { echo: args.message })?
-        }
-        "elicit_echo" => elicit_echo(call, request, mut ask)?,
-        "skill_manifest" => {
-            let args = call.decode<ManifestArgs>()?
-            let manifest = Resources.manifest(args.name)?
-            mcp.Tool.Result.structured(manifest)?
-        }
+        "check_pulse" => check_pulse(call.decode<CheckPulseArgs>()?)?,
+        "draw_labeled_sample" => draw_labeled_sample(call, request, mut ask)?,
         "draw_sample" => {
             let _ = call.decode<DrawArgs>()?
-            let nonce = std.sys.Random.bytes(8) ?? return mcp.Tool.Result.error("Could not draw sample.")
-            let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
-            let id = "MCP-$ms-${std.enc.hex_str(nonce)}"
-            mcp.Tool.Result.structured(inspect_sample(id, ms, ms))?
+            draw_sample(.None)?
         }
         "inspect_sample" => {
             let args = call.decode<SampleArgs>()?
@@ -92,13 +79,12 @@ priv fn execute(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.
     }
 }
 
-priv fn call_tool(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result needs { Resources, Log, std.sys.Clock, std.sys.Random } {
+priv fn call_tool(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result needs { Uptime, Log, std.sys.Clock, std.sys.Random } {
     let result = execute(call, request, mut ask) catch {
         elicitation.Error.Unsupported => mcp.Tool.Result.error("This tool requires a 2026-07-28 client with form elicitation support."),
         elicitation.Error.InvalidResponse => mcp.Tool.Result.error("Expected an elicitation response"),
         elicitation.Error.InvalidContent => mcp.Tool.Result.error("Accepted but no content was returned"),
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema."),
-        UnknownSkill {} => mcp.Tool.Result.error("Unknown skill. Check resources/list for bundled skills."),
         mcp.Error { .. } => mcp.Tool.Result.error("Unable to encode the tool result."),
     }
     if result.is_error() {

@@ -87,7 +87,7 @@ test("the issuer rejects missing PKCE and the static client cannot request an un
 
 test("public discovery, code + PKCE, refresh, revocation and public HTML", async ({ page }) => {
   expect((await fetch(server + "/health")).status).toBe(200);
-  const widget = server + "/widgets/echo.html";
+  const widget = server + "/widgets/pulse.html";
   const before = await fetch(widget, { redirect: "error" });
   expect(before.status).toBe(200);
   expect(before.headers.has("set-cookie")).toBe(false);
@@ -155,7 +155,7 @@ test("OAuth protects event discovery and live delivery while the iframe remains 
     const frames = text.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
     expect(frames[0].method).toBe("notifications/events/active");
     expect(frames[1].params._meta["io.modelcontextprotocol/subscriptionId"]).toBe("live");
-    expect((await fetch(server + "/widgets/echo.html")).status).toBe(200);
+    expect((await fetch(server + "/widgets/pulse.html")).status).toBe(200);
   } finally {
     await reader.cancel();
   }

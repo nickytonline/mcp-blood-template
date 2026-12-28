@@ -32,7 +32,7 @@ curl -fsS http://127.0.0.1:3000/mcp \
   -d '{
     "jsonrpc":"2.0","id":1,"method":"tools/call",
     "params":{
-      "name":"echo","arguments":{"message":"Hello, Blood!"},
+      "name":"check_pulse","arguments":{"label":"Lab console"},
       "_meta":{
         "io.modelcontextprotocol/protocolVersion":"2026-07-28",
         "io.modelcontextprotocol/clientCapabilities":{}
@@ -41,11 +41,11 @@ curl -fsS http://127.0.0.1:3000/mcp \
   }'
 ```
 
-Expect `{"status":"ok"}` and a tool result containing `"structuredContent":{"echo":"Hello, Blood!"}`. Replace the method with `server/discover`, `tools/list` or `resources/list` and keep only `_meta` in `params` to explore the catalog.
+Expect `{"status":"ok"}` and a tool result with `pulse` set to `alive`, your label, the server clock (`timestampMs`) and elapsed time since startup (`uptimeMs`) in `structuredContent`. Replace the method with `server/discover`, `tools/list` or `resources/list` and keep only `_meta` in `params` to explore the catalog.
 
 ## MCP Apps
 
-The [echo example](widgets/static/echo.html) adapts the [Pomerium MCP Apps template](https://github.com/pomerium/mcp-app-typescript-template). Blood serves one HTML document with optional inline CSS and JavaScript. A fresh checkout serves a static example without a frontend build. To enable the interactive widget, use Node 24+ for the build and restart Blood.
+The [Check Pulse widget](widgets/static/pulse.html) adapts the [Pomerium MCP Apps template](https://github.com/pomerium/mcp-app-typescript-template). Blood serves one HTML document with optional inline CSS and JavaScript. A fresh checkout serves a static example without a frontend build. To enable the interactive widget, use Node 24+ for the build and restart Blood.
 
 ```sh
 npm --prefix widgets ci --ignore-scripts
@@ -53,13 +53,13 @@ npm --prefix widgets run build
 blood run
 ```
 
-Call `echo` from an [MCP Apps host](https://modelcontextprotocol.io/extensions/apps/overview). The interactive view displays the result and can run the tool again, send the displayed text to chat, update context, open the docs and request fullscreen when the host allows it. Ordinary clients still get text and `structuredContent`.
+Call `check_pulse` from an [MCP Apps host](https://modelcontextprotocol.io/extensions/apps/overview). The widget shows the server’s status, uptime, timestamp and your optional label. Run the check again to see the client round trip through the host. You can share the result with chat, update context, open the docs and request fullscreen when the host allows it. Ordinary clients still get text and `structuredContent`.
 
 | Where | What it serves |
 | --- | --- |
-| `tools/list` | `echo._meta.ui.resourceUri` points to `ui://echo`. |
-| `resources/read` | `ui://echo` returns the HTML as `text/html;profile=mcp-app` on HTTP and stdio. |
-| [GET /widgets/echo.html](http://127.0.0.1:3000/widgets/echo.html) | The identical public HTML over HTTP. A standalone browser tab has no MCP host connection. |
+| `tools/list` | `check_pulse._meta.ui.resourceUri` points to `ui://pulse`. |
+| `resources/read` | `ui://pulse` returns the HTML as `text/html;profile=mcp-app` on HTTP and stdio. |
+| [GET /widgets/pulse.html](http://127.0.0.1:3000/widgets/pulse.html) | The identical public HTML over HTTP. A standalone browser tab has no MCP host connection. |
 
 **Access is open by default.** The server listens on loopback and requires no login. With OAuth enabled, `/mcp` requires a valid access token and `GET /widgets/…` stays anonymously readable. The iframe gets tool data from the host. The public HTML never includes a result or token. See [MCP Apps and public hosting](docs/MCP_APPS.md) for Inspector commands, the routing model and how to [add a widget](.agents/skills/add-widget/SKILL.md).
 
@@ -72,7 +72,7 @@ Use Docker Compose, OpenSSL 3+ and `jq` for the local HTTPS demo.
 ```sh
 sh scripts/oauth-demo.sh up
 curl --cacert .oauth/ca.pem -i -X POST https://localhost:3200/mcp
-curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/echo.html
+curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/pulse.html
 ```
 
 Expect a `401` challenge with `resource_metadata` on the first request and a public `200` on the second. See [the OAuth guide](docs/OAUTH.md) for Inspector, browser checks and external issuers. Stop the stack with `sh scripts/oauth-demo.sh down`. Start with `MCP_CIMD=0 sh scripts/oauth-demo.sh up` for pre-registration only. This switch configures the local issuer. An external issuer controls its own client policy.
@@ -126,13 +126,14 @@ Follow [the Events guide](docs/EVENTS.md) for real Inspector, curl and OpenCode 
 
 | Tool | Arguments | Successful structured value |
 | --- | --- | --- |
-| `echo` | `{"message":"hello"}` | `{"echo":"hello"}` |
-| `elicit_echo` | `{}` | Requests a form on 2026-07-28, then returns `{"echo":"hello"}` or `{"echo":null,"reason":"…"}` |
-| `skill_manifest` | `{"name":"example-server"}` | The entry URI, frontmatter and a `resources` array of URI, byte size and SHA-256 digest |
+| `check_pulse` | `{}` or `{"label":"Lab console"}` | `{"pulse":"alive","label":"Lab console","timestampMs":1798425559809,"uptimeMs":83562}` |
+| `draw_labeled_sample` | `{}` | Asks for a fictional label on 2026-07-28. Returns the same receipt as `draw_sample` plus `label`, or `{"sampleId":null,"reason":"…"}` if skipped. |
 | `draw_sample` | `{}` | A fictional sample ID, blood type, draw time, ready time and pending status |
 | `inspect_sample` | `{"sampleId":"MCP-..."}` | The same sample with its current status |
 
-All tools publish object input/output schemas. The original `echo` and `skill_manifest` tools use the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and unknown skill names produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
+`check_pulse` reads the server’s wall clock for the Unix timestamp and a monotonic clock for uptime. The uptime applies to the process serving this request. Omit `label` for an empty string. `lab.pulse` is a separate event for testing live delivery.
+
+All tools publish object input/output schemas. `check_pulse` and `inspect_sample` use the hints `readOnlyHint: true`, `idempotentHint: true` and `openWorldHint: false`. Each success also includes a JSON text block. Invalid typed arguments and malformed sample IDs produce tool results with `isError: true`. The session core handles protocol errors, including unknown tool names.
 
 ### Skills over MCP
 
@@ -142,18 +143,18 @@ On all three revisions, read `skill://example-server/SKILL.md` and `skill://exam
 
 ### Form elicitation
 
-`elicit_echo` shows [multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) over HTTP and stdio. The client declares [form support](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) on **each** request. The first reply has `resultType: "input_required"` and an `inputRequests.message` form. The host asks the user, then retries with a different ID and `params.inputResponses.message`. No server-side session or `requestState` is needed. Each HTTP round goes through the same access policy.
+`draw_labeled_sample` shows [multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) over HTTP and stdio. The client declares [form support](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) on **each** request. The first reply has `resultType: "input_required"` and an `inputRequests.label` form. The host asks the user, then retries with a different ID and `params.inputResponses.label`. No server-side session or `requestState` is needed. Each HTTP round goes through the same access policy.
 
 Try both requests after `blood build -o server`.
 
 ```sh
 ./server --stdio <<'EOF'
-{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"elicit_echo","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"elicit_echo","arguments":{},"inputResponses":{"message":{"action":"accept","content":{"message":"Hello!"}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"draw_labeled_sample","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"draw_labeled_sample","arguments":{},"inputResponses":{"label":{"action":"accept","content":{"label":"Vial 07"}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
 EOF
 ```
 
-For `decline` or `cancel` omit `content`. Both are successful outcomes. A 2025 client, a client lacking form support or a malformed answer receives a tool error. An empty `elicitation: {}` capability supports forms for compatibility. This example only asks for non-sensitive text. Treat every answer as untrusted input and never use it as authorization.
+The host asks “What should I put on the sample label?” Use 1–48 characters of fictional, nonblank text. An accepted label appears only on the receipt. It stays out of the sample ID, subsequent `inspect_sample` calls and Events. For `decline` or `cancel`, omit `content`. Both are successful outcomes that draw no sample. A 2025 client, a client lacking form support or a malformed answer receives a tool error. An empty `elicitation: {}` capability supports forms for compatibility. This example only asks for non-sensitive text. Treat every answer as untrusted input and never use it as authorization.
 
 ### Gaps in Blood 0.0.25
 
@@ -213,7 +214,7 @@ npm --prefix widgets test
 | [src/main.blood](src/main.blood) | Provide host effects, load configuration and select a transport. |
 | [src/server.blood](src/server.blood) | Build the shared `mcp.Catalog` and `mcp.Session.Config` and dispatch events. |
 | [src/wire.blood](src/wire.blood) | Provide the original request and SDK response to the same adapters on both transports. |
-| [src/elicitation.blood](src/elicitation.blood) and [pkg/elicitation](pkg/elicitation) | Define the echo form, check capabilities and decode typed answers. |
+| [src/elicitation.blood](src/elicitation.blood) and [pkg/elicitation](pkg/elicitation) | Define the sample label form, check capabilities and decode typed answers. |
 | [pkg/events](pkg/events) and [src/events.blood](src/events.blood) | Route Events requests and provide the fictional lab event sources. |
 | [src/stream.blood](src/stream.blood) | Drive the HTTP reactor, SSE subscriptions, heartbeats and connection cleanup. |
 | [src/http.blood](src/http.blood) | Route [pkg/http](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) requests and manage legacy sessions. |

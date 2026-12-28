@@ -5,6 +5,12 @@ priv const APP_MIME: str = "text/html;profile=mcp-app"
 @derive(Show)
 priv struct BadWidget { message: str }
 
+// A tool can use a shorter public resource slug. Keep URL lookup independent
+// from the tool name so the HTTP route exposes exactly the advertised path.
+priv fn widget_name(tool: str) -> str {
+    if tool == "check_pulse" { "pulse" } else { tool.clone() }
+}
+
 // Resolve only registered tool names, never a path from a client. Prefer the
 // built document, falling back to the plain template on a Blood-only checkout.
 priv fn load_widgets(mut bundle: Bundle, tools: Vec<mcp.Tool>, dir: Option<str>)
@@ -12,7 +18,7 @@ priv fn load_widgets(mut bundle: Bundle, tools: Vec<mcp.Tool>, dir: Option<str>)
     let root = dir ?? "widgets/dist"
     if root.is_empty() { return }
     for tool in tools {
-        let name = tool.name
+        let name = widget_name(tool.name)
         if name.contains("/") || name.contains("\\") { continue }
         let path = std.path.join(root, "$name.html")
         if dir.is_none() && !std.sys.Fs.exists(path)? {
@@ -47,7 +53,7 @@ priv fn app_metadata(frame: [u8]) -> Option<std.bytes.Bytes> needs { Resources }
         let name = tool.field("name") ?? return .None
         let key = name.as_str() ?? return .None
         if (tool.get_field("_meta") ?? return .None).is_some() { continue }
-        if Resources.widget_uri(key) is .Some(uri) {
+        if Resources.widget_uri(widget_name(key)) is .Some(uri) {
             let end = tools.offset() - 1
             out.push_bytes(frame[start..end])
             out.push_str(r#","_meta":{"ui":{"resourceUri":"#)

@@ -22,6 +22,19 @@ priv struct Sample {
     drawn_at: str
     ready_at: str
     status: str
+    @std.Json(omit_empty: true)
+    label: Option<str> = .None
+}
+
+// Only the receipt carries the label. inspect_sample reconstructs from the ID.
+priv fn draw_sample(move label: Option<str>) -> mcp.Tool.Result
+    needs { std.sys.Clock, std.sys.Random } fails { mcp.Error } {
+    let nonce = std.sys.Random.bytes(8) ?? return mcp.Tool.Result.error("Could not draw sample.")
+    let ms = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+    let id = "MCP-$ms-${std.enc.hex_str(nonce)}"
+    let sample = inspect_sample(id, ms, ms)
+    sample.label = move label
+    mcp.Tool.Result.structured(sample)?
 }
 
 priv fn sample_time(id: str) -> Option<u64> {

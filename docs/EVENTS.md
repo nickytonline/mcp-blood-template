@@ -5,9 +5,9 @@ The server implements the [Events beta at 537c03d](https://github.com/modelconte
 | Event | Arguments | Occurrence |
 | --- | --- | --- |
 | `lab.pulse` | Optional `everySeconds`, integer from 1 through 60, default 1 | Each UTC second divisible by the interval, with `unixSeconds` |
-| `lab.sample_ready` | `sampleId` from `draw_sample` | One fictional sample becomes ready 20 seconds after the draw |
+| `lab.sample_ready` | `sampleId` from `draw_sample` or `draw_labeled_sample` | One fictional sample becomes ready 20 seconds after the draw |
 
-Each event offers poll and push. The beta allows any nonempty subset of modes. This example never stores callback URLs or contacts webhooks. Subscribe and unsubscribe requests for webhook delivery return `-32026`. Legacy clients and stdio can use the example tools without Events.
+Each event offers poll and push. The `lab.pulse` stream demonstrates event delivery while `check_pulse` returns server uptime on demand. `lab.sample_ready` never includes a sample label. The beta allows any nonempty subset of modes. This example never stores callback URLs or contacts webhooks. Subscribe and unsubscribe requests for webhook delivery return `-32026`. Legacy clients and stdio can use the example tools without Events.
 
 ## Try it locally
 

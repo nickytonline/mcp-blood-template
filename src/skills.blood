@@ -16,13 +16,9 @@ priv struct Bundle {
 @derive(Show)
 priv struct BadSkill { message: str }
 
-@derive(Copy)
-priv struct UnknownSkill {}
-
 priv shareable service Resources {
     fn skills_reply(request: [u8], frame: [u8]) -> Option<std.bytes.Bytes>
     fn widget_uri(tool: str) -> Option<str>
-    fn manifest(name: str) -> mcpskills.Skill fails { UnknownSkill }
     fn read(uri: str) -> Option<mcp.Resource.Contents>
 }
 
@@ -38,13 +34,6 @@ priv layer BundledResources(bundle: Bundle): Resources {
             if file.resource.uri == uri { return .Some(uri) }
         }
         .None
-    }
-
-    fn manifest(name: str) -> mcpskills.Skill fails { UnknownSkill } {
-        for item in bundle.catalog.skills {
-            if item.uri == "skill://$name/SKILL.md" { return item.clone() }
-        }
-        fail UnknownSkill {}
     }
 
     fn read(uri: str) -> Option<mcp.Resource.Contents> {

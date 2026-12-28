@@ -1,16 +1,16 @@
 namespace transport
 
-priv const UI: str = "ui://echo"
+priv const UI: str = "ui://pulse"
 priv const MIME: str = "text/html;profile=mcp-app"
-priv const READ_ECHO: str = r#""uri":"ui://echo""#
-priv const WIDGET: str = "../widgets/static/echo.html"
+priv const READ_PULSE: str = r#""uri":"ui://pulse""#
+priv const WIDGET: str = "../widgets/static/pulse.html"
 
 priv fn check_binding(listing: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
     let tools = listing.get("tools")?
-    let echo = find_item(tools, "name", "echo")?
-    let manifest = find_item(tools, "name", "skill_manifest")?
-    assert echo.get("_meta")?.get("ui")?.get("resourceUri")?.as_str() == .Some(UI)
-    assert (try manifest.get("_meta")).is_err()
+    let pulse = find_item(tools, "name", "check_pulse")?
+    let inspect = find_item(tools, "name", "inspect_sample")?
+    assert pulse.get("_meta")?.get("ui")?.get("resourceUri")?.as_str() == .Some(UI)
+    assert (try inspect.get("_meta")).is_err()
 }
 
 priv fn check_widget(read: std.json.Value, html: str) needs { std.test.Asserts } fails { NotFound } {
@@ -30,20 +30,20 @@ test "the public widget and MCP resource serve identical HTML with safe headers"
         let item = find_item(listing.get("resources")?, "uri", UI)?
         assert item.get("mimeType")?.as_str() == .Some(MIME)
         assert item.get("size")?.as_u64() == .Some(html.len())
-        check_widget(modern(port, "resources/read", READ_ECHO)?, html)?
-        let response = request(port, "GET", "/widgets/echo.html", 200, "", ["Origin: null"])?
+        check_widget(modern(port, "resources/read", READ_PULSE)?, html)?
+        let response = request(port, "GET", "/widgets/pulse.html", 200, "", ["Origin: null"])?
         assert response.body == html
         assert reply_header(response, "Content-Type") is .Some("text/html; charset=utf-8")
         assert reply_header(response, "Access-Control-Allow-Origin") is .Some("*")
         assert reply_header(response, "Set-Cookie").is_none()
         assert reply_header(response, "Access-Control-Allow-Credentials").is_none()
         for file in [
-            "SKILL.md", "src/echo.ts", "echo.js", "package.json", "missing.html",
-            "../skills/example-server/SKILL.md", "skill_manifest.html",
+            "SKILL.md", "src/pulse.ts", "pulse.js", "package.json", "missing.html", "check_pulse.html",
+            "../skills/example-server/SKILL.md", "inspect_sample.html",
         ] {
             let _ = request(port, "GET", "/widgets/$file", 404)?
         }
-        let _ = request(port, "POST", "/widgets/echo.html", 405)?
+        let _ = request(port, "POST", "/widgets/pulse.html", 405)?
     }
 }
 
@@ -58,7 +58,7 @@ test "both 2025 revisions list the app and read the widget from a live session" 
             let list = rpc("tools/list", "", false)
             let listing = request(port, "POST", "/mcp", 200, list, headers)?
             check_binding(std.json.Value.parse(listing.body)?.get("result")?)?
-            let read = rpc("resources/read", READ_ECHO, false)
+            let read = rpc("resources/read", READ_PULSE, false)
             let response = request(port, "POST", "/mcp", 200, read, headers)?
             check_widget(std.json.Value.parse(response.body)?.get("result")?, html)?
             let _ = request(port, "DELETE", "/mcp", 204, "", headers)?
@@ -69,7 +69,7 @@ test "both 2025 revisions list the app and read the widget from a live session" 
 test "stdio advertises the widget and returns its exact bytes" {
     provide { std.sys.Host } {
         let list = rpc("tools/list")
-        let read = rpc("resources/read", READ_ECHO)
+        let read = rpc("resources/read", READ_PULSE)
         let lines = stdio("$list\n$read\n")?.stdout.lines()
         assert lines.len() == 2
         check_binding(std.json.Value.parse(lines[0])?.get("result")?)?

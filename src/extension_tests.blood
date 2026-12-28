@@ -30,12 +30,12 @@ test "directory snapshots include only direct children, empty folders and encode
 test "no extension for an empty catalog, even with a widget" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("/ui")?
-        std.sys.Fs.write("/ui/echo.html", std.bytes.of_str("<p>Echo</p>"))?
+        std.sys.Fs.write("/ui/pulse.html", std.bytes.of_str("<p>Pulse</p>"))?
         let config = Config { widgets_dir: .Some("/ui") }
         let bundle = Bundle {}
         let server = register_server(config, mut bundle)?
         let session = new_session(server)?
-        provide { BundledResources(bundle), StderrLog(config) } {
+        provide { ProcessUptime(0), BundledResources(bundle), StderrLog(config) } {
             let discover = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
             let list = r#"{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
             std.sys.Stdio.Capture.feed_text("$discover\n$list\n")

@@ -10,7 +10,7 @@ Use Docker Compose v2, OpenSSL 3+ and a POSIX shell from the repository root. Wi
 sh scripts/oauth-demo.sh up
 curl --cacert .oauth/ca.pem -i -X POST https://localhost:3200/mcp
 curl --cacert .oauth/ca.pem -fsS https://localhost:3200/.well-known/oauth-protected-resource/mcp
-curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/echo.html
+curl --cacert .oauth/ca.pem -I https://localhost:3200/widgets/pulse.html
 ```
 
 Expect a Bearer challenge, a resource metadata document, then public HTML. The launcher starts [Blood, Keycloak and a TLS proxy](../docker-compose.oauth.yml) with the [CIMD module](../oauth/cimd/compose.yml) enabled. All three HTTPS listeners bind to loopback. Blood and Keycloak share the proxy's network namespace and bind their internal HTTP sockets to loopback.
@@ -57,10 +57,10 @@ NODE_EXTRA_CA_CERTS="$PWD/.oauth/ca.pem" \
   --transport http --server-url https://localhost:3200/mcp \
   --client-metadata-url https://localhost:9443/inspector.json \
   --protocol-era modern --advertise-apps \
-  --method tools/call --tool-name echo --app-info
+  --method tools/call --tool-name check_pulse --app-info
 ```
 
-For pre-registration, replace `--client-metadata-url https://localhost:9443/inspector.json` with `--client-id blood-inspector`. Sign in as `demo` and review any requested permissions before approving. Inspector requests `offline_access` in addition to `mcp:access`. The demo user has the corresponding role. Inspect the app result for `ui://echo` and `text/html;profile=mcp-app`. Repeat with `legacy` for the 2025 handshake. To execute a call, replace `--app-info` with `--tool-args-json '{"message":"hello"}'`. To fetch the view, use `--method resources/read --uri ui://echo` instead of the last line. Inspector may persist test credentials. Use an isolated Inspector profile when appropriate.
+For pre-registration, replace `--client-metadata-url https://localhost:9443/inspector.json` with `--client-id blood-inspector`. Sign in as `demo` and review any requested permissions before approving. Inspector requests `offline_access` in addition to `mcp:access`. The demo user has the corresponding role. Inspect the app result for `ui://pulse` and `text/html;profile=mcp-app`. Repeat with `legacy` for the 2025 handshake. To execute a call, replace `--app-info` with `--tool-args-json '{"label":"Lab console"}'`. To fetch the view, use `--method resources/read --uri ui://pulse` instead of the last line. Inspector may persist test credentials. Use an isolated Inspector profile when appropriate.
 
 ### Automated checks
 

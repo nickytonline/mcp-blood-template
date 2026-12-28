@@ -16,7 +16,7 @@ priv fn register_server(config: Config, mut bundle: Bundle) -> Server
     let catalog = mcp.Catalog.new(tools: move tools, resources: move source)?
     let instructions = ""
     for item in bundle.catalog.skills {
-        instructions.push("Bundled skill: ${item.uri} (see resources/list for its manifest).\n")
+        instructions.push("Bundled skill: ${item.uri} (use skills/get or find the manifest in resources/list).\n")
     }
     let session_config = mcp.Session.Config {
         instructions: if instructions.is_empty() { .None } else { .Some(instructions) },
@@ -33,7 +33,7 @@ priv fn new_session(server: Server) -> mcp.Session fails { mcp.Error } {
 }
 
 // Lists, discovery, negotiation and protocol errors are handled by Session itself.
-priv fn dispatch(mut session: mcp.Session, request: [u8]) -> Option<elicitation.Form> needs { Resources, Log, std.sys.Clock, std.sys.Random } {
+priv fn dispatch(mut session: mcp.Session, request: [u8]) -> Option<elicitation.Form> needs { Uptime, Resources, Log, std.sys.Clock, std.sys.Random } {
     let .Some(event) = session.feed(request) else { return .None }
     let ask: Option<elicitation.Form> = .None
     match move event {

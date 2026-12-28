@@ -22,8 +22,9 @@ test "manifest covers original bytes, skips hidden files and snapshots content" 
         std.sys.Fs.write("/skills/demo/assets/read #1.txt", [65])?
         let bundle = load_bundle("/skills")?
         std.sys.Fs.write("/skills/demo/SKILL.md", [1])?
+        assert bundle.catalog.skills.len() == 1
+        let manifest = bundle.catalog.skills[0].clone()
         provide { BundledResources(bundle) } {
-            let manifest = Resources.manifest("demo")?
             assert manifest.resources.len() == 3
             let info = manifest.resources[0]
             assert info.uri == "skill://demo/SKILL.md"
@@ -34,7 +35,7 @@ test "manifest covers original bytes, skips hidden files and snapshots content" 
             assert Resources.read("skill://demo/assets/read%20%231.txt").is_some()
             assert Resources.read("skill://demo/.secret").is_none()
             assert Resources.read("skill://demo/../private").is_none()
-            assert (try Resources.manifest("unknown")).is_err()
+            assert Resources.read("skill://unknown/manifest.json").is_none()
         }
     }
 }

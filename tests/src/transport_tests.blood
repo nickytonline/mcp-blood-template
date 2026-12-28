@@ -144,7 +144,7 @@ test "HTTP checks health, method, MIME, origin and malformed JSON, then shuts do
     }
 }
 
-test "discovery, tool schemas, annotations, errors and structured echo" {
+test "discovery, tool schemas, annotations, errors and server pulse" {
     provide { std.sys.Host } {
         let port = free_port()?
         let child = start(port)?
@@ -158,33 +158,46 @@ test "discovery, tool schemas, annotations, errors and structured echo" {
         assert capabilities.get("resources")?.is_object()
         assert discovery.get("instructions")?.as_str() is .Some(text) && text.contains(SKILL)
         let tools = modern(port, "tools/list")?.get("tools")?
-        assert tools.len() == 5
-        let _ = find_item(tools, "name", "elicit_echo")?
-        let echo = find_item(tools, "name", "echo")?
-        let _ = find_item(tools, "name", "skill_manifest")?
-        assert echo.get("inputSchema")?.get("required")?.encode() == r#"["message"]"#
-        assert echo.get("outputSchema")?.get("required")?.encode() == r#"["echo"]"#
-        let hints = echo.get("annotations")?
+        assert tools.len() == 4
+        let _ = find_item(tools, "name", "draw_labeled_sample")?
+        let check_pulse = find_item(tools, "name", "check_pulse")?
+        let _ = find_item(tools, "name", "draw_sample")?
+        let _ = find_item(tools, "name", "inspect_sample")?
+        let input = check_pulse.get("inputSchema")?
+        assert (try input.get("required")).is_err()
+        assert input.get("properties")?.get("label")?.get("type")?.as_str() is .Some("string")
+        assert check_pulse.get("outputSchema")?.get("required")?.encode() == r#"["pulse","label","timestampMs","uptimeMs"]"#
+        let hints = check_pulse.get("annotations")?
         assert hints.len() == 3
         assert hints.get("readOnlyHint")?.as_bool() is .Some(true)
         assert hints.get("idempotentHint")?.as_bool() is .Some(true)
         assert hints.get("openWorldHint")?.as_bool() is .Some(false)
-        for args in ["{}", r#"{"message":12}"#, r#"{"message":"x","extra":"y"}"#] {
-            let bad = modern(port, "tools/call", "\"name\":\"echo\",\"arguments\":$args")?
+        let initial = modern(port, "tools/call", r#""name":"check_pulse""#)?.get("structuredContent")?
+        assert initial.get("label")?.as_str() is .Some("")
+        let first_ms = initial.get("uptimeMs")?.as_u64() ?? fail NotFound {}
+        let second = modern(port, "tools/call", r#""name":"check_pulse","arguments":{}"#)?.get("structuredContent")?
+        assert second.get("label")?.as_str() is .Some("")
+        for args in [r#"{"label":null}"#, r#"{"label":12}"#, r#"{"label":"x","extra":"y"}"#] {
+            let bad = modern(port, "tools/call", "\"name\":\"check_pulse\",\"arguments\":$args")?
             assert bad.get("isError")?.as_bool() is .Some(true)
         }
-        let missing = modern(port, "tools/call", r#""name":"skill_manifest","arguments":{"name":"absent"}"#)?
+        let missing = modern(port, "tools/call", r#""name":"inspect_sample","arguments":{"sampleId":"absent"}"#)?
         assert missing.get("isError")?.as_bool() is .Some(true)
-        let result = modern(port, "tools/call", r#""name":"echo","arguments":{"message":"Two lines\n\"quoted\" 🩸"}"#)?
+        let result = modern(port, "tools/call", r#""name":"check_pulse","arguments":{"label":"Two lines\n\"quoted\" 🩸"}"#)?
         let structured = result.get("structuredContent")?
-        assert structured.len() == 1
-        assert structured.get("echo")?.as_str() is .Some("Two lines\n\"quoted\" 🩸")
+        assert structured.len() == 4
+        assert structured.get("pulse")?.as_str() is .Some("alive")
+        let ms = structured.get("timestampMs")?.as_u64() ?? fail NotFound {}
+        assert ms > 0 && ms <= std.sys.Clock.wall().ns.to_u64() / 1_000_000
+        let uptime = structured.get("uptimeMs")?.as_u64() ?? fail NotFound {}
+        assert uptime > first_ms
+        assert structured.get("label")?.as_str() is .Some("Two lines\n\"quoted\" 🩸")
         let text = result.get("content")?.at(0)?.get("text")?.as_str() ?? ""
         assert std.json.Value.parse(text)? == structured
     }
 }
 
-test "skill resource, manifest and tool agree with the original file and OpenSSL digest" {
+test "skills/get and resources/read agree with the original file and OpenSSL digest" {
     provide { std.sys.Host } {
         let port = free_port()?
         let child = start(port)?
@@ -210,8 +223,8 @@ test "skill resource, manifest and tool agree with the original file and OpenSSL
         assert entry.len() == 3
         assert entry.get("size")?.as_u64() == .Some(original.len())
         assert entry.get("digest")?.as_str() == .Some("sha256:$digest")
-        let tool = modern(port, "tools/call", r#""name":"skill_manifest","arguments":{"name":"example-server"}"#)?
-        assert tool.get("structuredContent")? == manifest
+        let lookup = modern(port, "skills/get", "\"uri\":\"$SKILL\"")?
+        assert lookup.get("skill")? == manifest
         let missing = rpc("resources/read", r#""uri":"skill://example-server/../.env""#)
         let error = request(port, "POST", "/mcp", 200, missing)?
         assert std.json.Value.parse(error.body)?.get("error")?.get("code")?.as_i64() is .Some(-32602)
@@ -246,12 +259,12 @@ test "both 2025 revisions negotiate, call tools and reject deleted sessions" {
             let headers = initialize(port, version)?
             let no_events = request(port, "POST", "/mcp", 200, rpc("events/list", "", false), headers)?
             assert rpc_error(no_events)? == -32601
-            let fields = "\"name\":\"echo\",\"arguments\":{\"message\":\"$version\"}"
+            let fields = "\"name\":\"check_pulse\",\"arguments\":{\"label\":\"$version\"}"
             let call = rpc("tools/call", fields, false)
             let reply = request(port, "POST", "/mcp", 200, call, headers)?
             let result = std.json.Value.parse(reply.body)?.get("result")?
             assert (try result.get("resultType")).is_err()
-            assert result.get("structuredContent")?.get("echo")?.as_str() == .Some(version.clone())
+            assert result.get("structuredContent")?.get("label")?.as_str() == .Some(version.clone())
             let read = rpc("resources/read", r#""uri":"skill://example-server/nope""#, false)
             let missing = request(port, "POST", "/mcp", 200, read, headers)?
             assert std.json.Value.parse(missing.body)?.get("error")?.get("code")?.as_i64() is .Some(-32002)
@@ -275,11 +288,11 @@ test "invalid config explains the problem on stderr and exits unsuccessfully" {
 
 test "piped stdio accepts a final line without newline and redacts tool inputs" {
     provide { std.sys.Host } {
-        let call = rpc("tools/call", r#""name":"echo","arguments":{"message":"secret sample"}"#)
+        let call = rpc("tools/call", r#""name":"check_pulse","arguments":{"label":"secret sample"}"#)
         let output = stdio(call)?
         let result = std.json.Value.parse(output.stdout)?.get("result")?
-        assert result.get("structuredContent")?.get("echo")?.as_str() is .Some("secret sample")
-        assert std.json.Value.parse(output.stderr)?.get("toolName")?.as_str() is .Some("echo")
+        assert result.get("structuredContent")?.get("label")?.as_str() is .Some("secret sample")
+        assert std.json.Value.parse(output.stderr)?.get("toolName")?.as_str() is .Some("check_pulse")
         assert !output.stderr.contains("secret sample")
     }
 }

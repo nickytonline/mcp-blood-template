@@ -50,17 +50,23 @@ async function openHost(page: Page, query = "") {
   await page.addScriptTag({ content: script });
   await expect.poll(() => page.evaluate(() => window.__e2e.error ?? window.__e2e.ready)).toBe(true);
   const frame = page.frameLocator("#widget-frame");
-  await expect(frame.locator("output")).toHaveText("Hello from the e2e host");
+  await expect(frame.locator("output")).toHaveText("Lab console");
+  await expect(frame.locator("#pulse")).toHaveText("Alive");
+  await expect(frame.locator("#uptime")).toHaveText(/^Uptime \d+.*s$/);
+  await expect(frame.locator("#round-trip")).toBeEmpty();
   return frame;
 }
 
 test("MCP resource renders the result and can call Blood through the host", async ({ page }, info) => {
   const frame = await openHost(page);
-  await frame.locator("main").screenshot({ path: info.outputPath("echo.png") });
+  await frame.locator("main").screenshot({ path: info.outputPath("pulse.png") });
   const text = '<img src=x onerror="alert(1)"> 🩸\nNew line';
-  await frame.getByLabel("Message", { exact: true }).fill(text);
-  await frame.getByText("Run echo").click();
+  await frame.getByLabel("Label", { exact: true }).fill(text);
+  await frame.locator("#run").click();
   await expect(frame.locator("output")).toHaveJSProperty("textContent", text);
+  await expect(frame.locator("#round-trip")).toHaveText(/^Client round trip \d+ ms$/);
+  const stamp = await frame.locator("time").getAttribute("datetime");
+  const uptime = await frame.locator("#uptime").innerText();
   await expect(frame.locator("img")).toHaveCount(0);
   await frame.getByText("Send to chat").click();
   await expect(frame.getByText("Sent to chat.")).toBeVisible();
@@ -71,26 +77,32 @@ test("MCP resource renders the result and can call Blood through the host", asyn
   await frame.getByText("Expand").click();
   await expect(frame.getByText("Collapse")).toBeVisible();
   const events = await page.evaluate(() => window.__e2e);
-  expect(events.messages[0]).toEqual({ role: "user", content: [{ type: "text", text }] });
-  expect(events.contextUpdates[0].structuredContent).toEqual({ echo: text });
+  const summary = [text, "Server is alive", uptime, stamp].join(" · ");
+  expect(events.messages[0]).toEqual({ role: "user", content: [{ type: "text", text: summary }] });
+  expect(events.contextUpdates[0].structuredContent).toEqual({
+    pulse: "alive", label: text, timestampMs: Date.parse(stamp!), uptimeMs: expect.any(Number),
+  });
   expect(events.openLinks[0].url).toContain("modelcontextprotocol.io/extensions/apps");
   expect(events.displayModeRequests[0].mode).toBe("fullscreen");
   await frame.getByText("Clear").click();
-  await expect(frame.locator("output")).toHaveText("No message yet");
+  await expect(frame.locator("output")).toHaveText("No pulse check yet");
   await expect(frame.getByText("Send to chat")).toBeHidden();
+  await expect(frame.locator("#uptime")).toBeEmpty();
+  await frame.locator("#run").click();
+  await expect(frame.locator("output")).toHaveText("Server is alive");
 });
 
 test("public iframe loads across origins without credentials and handles denial", async ({ page }) => {
   await page.setViewportSize({ width: 340, height: 780 });
-  const response = page.waitForResponse(server + "/widgets/echo.html");
+  const response = page.waitForResponse(server + "/widgets/pulse.html");
   const frame = await openHost(page, "?public&decline");
   const document = await response;
   expect(document.status()).toBe(200);
   const headers = await document.request().allHeaders();
   expect(headers.authorization).toBeUndefined();
   expect(headers.cookie).toBeUndefined();
-  await frame.getByLabel("Message", { exact: true }).fill("From a public widget");
-  await frame.getByText("Run echo").click();
+  await frame.getByLabel("Label", { exact: true }).fill("From a public widget");
+  await frame.locator("#run").click();
   await expect(frame.locator("output")).toHaveText("From a public widget");
   await frame.getByText("Send to chat").click();
   await expect(frame.getByText("The host declined the message.")).toBeVisible();

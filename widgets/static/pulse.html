@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>Echo</title>
+  <title>Check Pulse</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -26,6 +26,13 @@
     section { background: var(--paper); border-radius: 12px; padding: 18px; align-items: baseline }
     small { font: 600 11px/1.5 ui-monospace, monospace; text-transform: uppercase; letter-spacing: .09em; color: var(--signal) }
     output { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 34vh; overflow: auto; font: 500 clamp(18px, 4vw, 24px)/1.4 system-ui; letter-spacing: -.02em }
+    #reading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto }
+    #pulse { display: inline-flex; align-items: center; gap: 6px; color: light-dark(#006a4f, #82eac5); font-weight: 700 }
+    #pulse::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+    #uptime, #round-trip { font-variant-numeric: tabular-nums; font-weight: 600 }
+    #round-trip:empty, #uptime:empty { display: none }
+    #round-trip { color: var(--muted); margin-left: auto }
+    time { font: 12px ui-monospace, monospace; color: var(--muted) }
     #compose { margin-top: 16px }
     textarea, button { font: inherit; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 9px; padding: 9px 12px }
     textarea { resize: vertical; flex: 1 1 150px; min-width: 0; height: 42px; min-height: 42px; font-size: 16px }
@@ -46,19 +53,21 @@
   <main>
     <header>
       <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true">
-        <path d="M3 14v4m6-10v16m7-21v26m7-20v14m6-9v4"/>
+        <path d="M2 16h6l5-11 6 22 5-11h6" stroke-linejoin="round"/>
       </svg>
-      <h1>Echo</h1>
+      <h1>Check Pulse</h1>
       <nav hidden><button id="theme">Dark mode</button><button id="mode" hidden>Expand</button></nav>
     </header>
     <section>
       <small id="label">Example call</small>
-      <output aria-labelledby="label" dir="auto">echo({ "message": "Hello, Blood!" })</output>
+      <div id="reading" hidden><span id="pulse">Alive</span><time></time></div>
+      <output aria-labelledby="label" dir="auto">check_pulse({ "label": "Lab console" })</output>
+      <span id="uptime"></span><span id="round-trip"></span>
     </section>
-    <p id="hint">Pass a message to the echo tool to get the same text back, including spaces and line breaks.</p>
+    <p id="hint">Call check_pulse to see server liveness, uptime, the server clock and your optional label.</p>
     <div id="compose" hidden>
-      <textarea rows="1" aria-label="Message" placeholder="Type a message" required></textarea>
-      <button id="run">Run echo</button>
+      <textarea rows="1" aria-label="Label" placeholder="Optional server pulse label"></textarea>
+      <button id="run">Check pulse</button>
     </div>
     <footer hidden>
       <button id="send" hidden>Send to chat</button>

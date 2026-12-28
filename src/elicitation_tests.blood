@@ -1,6 +1,6 @@
 namespace template
 
-priv const ASK: str = r#"{"jsonrpc":"2.0","id":"ask","method":"tools/call","params":{"name":"elicit_echo","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}"#
+priv const ASK: str = r#"{"jsonrpc":"2.0","id":"ask","method":"tools/call","params":{"name":"draw_labeled_sample","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}"#
 
 test "form elicitation asks for non-sensitive input without a legacy session" {
     let config = Config {}
@@ -8,7 +8,7 @@ test "form elicitation asks for non-sensitive input without a legacy session" {
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
-        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server), Buffered
+        ProcessUptime(0), BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server), Buffered
     } {
         let response = http.call(.Post, "/mcp", JSON_HEADERS, ASK)
         assert response.status == 200 && response.header("Mcp-Session-Id").is_none()
@@ -22,11 +22,11 @@ test "OAuth gates both the form request and its retry without trusting posted in
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
-        BundledResources(bundle), StderrLog(config), http.Client.Stub(.empty()),
+        ProcessUptime(0), BundledResources(bundle), StderrLog(config), http.Client.Stub(.empty()),
         OAuthAccess(test_oauth()), HttpApp(server), Buffered
     } {
         let retry = ASK.replace(r#""ask""#, r#""retry""#).replace(
-            r#""arguments":{}"#, r#""inputResponses":{"message":{"action":"accept","content":{"message":"secret sample"}}}"#,
+            r#""arguments":{}"#, r#""inputResponses":{"label":{"action":"accept","content":{"label":"secret sample"}}}"#,
         )
         let headers = "Authorization: Bearer test-token\r\n$JSON_HEADERS"
         let owner = r#"{"active":true,"iss":"https://accounts.example.test","aud":"https://api.example.test/mcp","exp":4000000000,"token_type":"Bearer","client_id":"client","sub":"owner","scope":"mcp:access"}"#
@@ -48,8 +48,8 @@ test "stdio resynchronizes after an oversized request and rejects invalid argume
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     server.config.max_message_bytes = 512
     let session = new_session(server)?
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
-        let invalid = ASK.replace(r#""arguments":{}"#, r#""arguments":{"message":"wrong field"}"#)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, ProcessUptime(0), BundledResources(bundle), StderrLog(config) } {
+        let invalid = ASK.replace(r#""arguments":{}"#, r#""arguments":{"label":"wrong field"}"#)
         std.sys.Stdio.Capture.feed_text("$ASK$ASK$ASK\n$invalid\n$ASK")
         serve_stdio(mut session)?
         assert session.in_flight_len() == 0

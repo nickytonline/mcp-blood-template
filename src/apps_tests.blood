@@ -5,27 +5,27 @@ test "plain HTML and interactive views share the same catalog and exact byte sna
         let bundle = Bundle {}
         std.sys.Fs.make_dir_all("/ui")?
         let html = "<p>Hello 🩸</p>"
-        std.sys.Fs.write("/ui/echo.html", std.bytes.of_str(html))?
+        std.sys.Fs.write("/ui/pulse.html", std.bytes.of_str(html))?
         std.sys.Fs.write("/ui/unused.html", [255])?
-        std.sys.Fs.write("/ui/skill_manifest.html", std.bytes.of_str("<script>void 0</script>"))?
+        std.sys.Fs.write("/ui/inspect_sample.html", std.bytes.of_str("<script>void 0</script>"))?
         let config = Config { widgets_dir: .Some("/ui") }
         let _ = register_server(config, mut bundle)?
         assert bundle.files.len() == 2 && bundle.catalog.skills.is_empty()
         assert bundle.files[0].resource.size == .Some(html.len())
-        std.sys.Fs.write("/ui/echo.html", [255])?
+        std.sys.Fs.write("/ui/pulse.html", [255])?
         provide { BundledResources(bundle) } {
-            assert Resources.read("ui://echo") is .Some(.Text { text, .. }) && text == html
+            assert Resources.read("ui://pulse") is .Some(.Text { text, .. }) && text == html
             assert Resources.widget_uri("unused").is_none()
-            let frame = r#"{"id":9007199254740993,"result":{"tools":[{"name":"echo"},{"name":"other"},{"name":"skill_manifest"}]}}"#
+            let frame = r#"{"id":9007199254740993,"result":{"tools":[{"name":"check_pulse"},{"name":"other"},{"name":"inspect_sample"}]}}"#
             let out = app_metadata("$frame\n") ?? std.bytes.Bytes.new()
             let text = out.into_str_lossy()
             assert text.contains("9007199254740993") && text.ends_with("\n")
             let array = std.json.Cursor.new(text).field("result")?.field("tools")?
-            assert array.index(0)?.field("_meta")?.field("ui")?.field("resourceUri")?.as_str()? == "ui://echo"
+            assert array.index(0)?.field("_meta")?.field("ui")?.field("resourceUri")?.as_str()? == "ui://pulse"
             assert array.index(1)?.get_field("_meta")?.is_none()
-            assert array.index(2)?.field("_meta")?.field("ui")?.field("resourceUri")?.as_str()? == "ui://skill_manifest"
+            assert array.index(2)?.field("_meta")?.field("ui")?.field("resourceUri")?.as_str()? == "ui://inspect_sample"
             assert app_metadata(text).is_none()
-            assert app_metadata(r#"{"result":{"structuredContent":{"tools":[{"name":"echo"}]}}}"#).is_none()
+            assert app_metadata(r#"{"result":{"structuredContent":{"tools":[{"name":"check_pulse"}]}}}"#).is_none()
         }
     }
 }
@@ -35,10 +35,10 @@ test "disabled widgets leave tool listings unchanged and invalid UTF-8 fails at 
         let bundle = Bundle {}
         let tools = register_tools()?
         std.sys.Fs.make_dir_all("/ui")?
-        std.sys.Fs.write("/ui/echo.html", [255])?
+        std.sys.Fs.write("/ui/pulse.html", [255])?
         load_widgets(mut bundle, tools, .Some(""))?
         provide { BundledResources(bundle) } {
-            assert app_metadata(r#"{"result":{"tools":[{"name":"echo"}]}}"#).is_none()
+            assert app_metadata(r#"{"result":{"tools":[{"name":"check_pulse"}]}}"#).is_none()
         }
         let loaded: Option<()> = try load_widgets(mut bundle, tools, .Some("/ui"))
         assert loaded.is_none()

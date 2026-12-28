@@ -32,7 +32,7 @@ priv fn take_session(mut sessions: Vec<Legacy>, id: str, now: u64, owner: Princi
 }
 
 priv fn exchange(mut session: mcp.Session, req: http.Request, server: Server, expires_at: i64) -> http.Response
-    needs { Resources, Log, std.sys.Clock, std.sys.Random } fails { StartStream } {
+    needs { Uptime, Resources, Log, std.sys.Clock, std.sys.Random } fails { StartStream } {
     let body = req.body_bytes()
     let ask = dispatch(mut session, body)
     let frames = session.take_outbound()
@@ -61,7 +61,7 @@ priv service Endpoint {
     fn handle(mut req: http.Request) -> http.Response fails { StartStream }
 }
 
-priv layer HttpApp(server: Server): Endpoint needs { Authorization, Resources, Log, std.sys.Clock, std.sys.Random } {
+priv layer HttpApp(server: Server): Endpoint needs { Authorization, Uptime, Resources, Log, std.sys.Clock, std.sys.Random } {
     let sessions: std.sync.Shared<std.sync.Mutex<Vec<Legacy>>> = std.sync.Shared.new_mutex<Vec<Legacy>>([])
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

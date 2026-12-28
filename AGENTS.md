@@ -24,7 +24,7 @@ widgets/node_modules/.bin/playwright install --only-shell chromium
 npm --prefix widgets test
 ```
 
-Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health`, read the packaged skill and compare `/widgets/echo.html` to `widgets/dist/echo.html`, then run `docker compose down`.
+Use `blood test -k "fragment"` while iterating. Add a failing reproduction first for a bug. For packaging changes run `docker compose up --build --wait`, check `/health`, read the packaged skill and compare `/widgets/pulse.html` to `widgets/dist/pulse.html`, then run `docker compose down`.
 
 For HTTP access, discovery or widget changes, run the [OAuth demo](docs/OAUTH.md) as well.
 
@@ -42,13 +42,13 @@ Repeat those commands with `MCP_CIMD=0` when changing the issuer, client policy 
 - `src/config.blood` validates environment and flags. Change identity defaults here and in `package.blood` together. Update the README for every variable.
 - `src/server.blood` owns `register_server`, `new_session` and `dispatch`. Every transport and test uses this registration path. Let `mcp.Session` handle negotiation, framing at the JSON-RPC layer, validation and response envelopes.
 - `src/wire.blood` applies the same extensions to HTTP and stdio after `mcp.Session` validates the request. The stdio path uses `mcp.LineFramer` and `mcp.stdio.Runner.flush`. Keep requests paired with their own replies, including when multiple lines arrive in one read.
-- `pkg/elicitation` is a capability-free workspace package for 2026-07-28 form inputs. `src/elicitation.blood` defines the tool. Check support on every attempt, return a normal result on decline or cancellation and avoid sensitive data. Never log raw requests or submitted form values.
+- `pkg/elicitation` is a capability-free workspace package for 2026-07-28 form inputs. `src/elicitation.blood` defines `draw_labeled_sample`. Reuse `draw_sample` in `src/lab.blood` after validating the label. Keep it out of sample IDs, inspection results and Events. Check support on every attempt, return a normal result on decline or cancellation and avoid sensitive data. Never log raw requests or submitted form values.
 - `src/authorization.blood` defines the HTTP access policy. Compose a layer at startup, keep `/health`, widget GETs and OAuth discovery public, and authorize before reading or mutating MCP sessions. Test with `http.Client.Stub`. Never log tokens, login URLs, introspection replies or secrets.
 - `src/http.blood` owns the shared HTTP endpoint, statuses and session policy. `src/stream.blood` drives `http.StreamApp` and graceful shutdown. Only 2025 initialization creates a stored session. Never attach business state to a 2026 request. Use explicit handles if a workflow needs continuity.
 - `pkg/events` is a reusable, capability-free workspace member. Keep lab data and clocks in the application. Register types in `src/events.blood`. Check [Events](docs/EVENTS.md) and preserve auth checks before opening a stream. Every new source needs replay, schema and transport tests.
-- `src/tools.blood` owns tool definitions and handlers. Follow [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md). Return `mcp.Tool.Result.structured` on success and `mcp.Tool.Result.error` on genuine execution failures.
+- `src/tools.blood` owns tool definitions and handlers. Keep `check_pulse` uptime monotonic via `ProcessUptime` and use the wall clock only for the timestamp. Follow [create-mcp-tool](.agents/skills/create-mcp-tool/SKILL.md). Return `mcp.Tool.Result.structured` on success and `mcp.Tool.Result.error` on genuine execution failures.
 - `pkg/skills` owns the Skills beta wire contract. Keep the package free of I/O and template dependencies. `src/skills.blood` owns the startup snapshot, manifest generation and URI lookup. Run the official SDK verification with `npm --prefix widgets test` after changing either. Document changes in [the skill guide](docs/AGENT_SKILLS.md). Keep `.agents/skills/` separate from published `skills/`.
-- `src/apps.blood` loads optional HTML for registered tools. Follow [add-widget](.agents/skills/add-widget/SKILL.md). Keep the public route independent of authentication and tool data. No secrets in HTML or bundled scripts. Use the SDK bridge for host actions. See [MCP Apps](docs/MCP_APPS.md).
+- `src/apps.blood` loads optional HTML for registered tools. `widget_name` maps `check_pulse` to the public `pulse` document. Follow [add-widget](.agents/skills/add-widget/SKILL.md). Keep the public route independent of authentication and tool data. No secrets in HTML or bundled scripts. Use the SDK bridge for host actions. See [MCP Apps](docs/MCP_APPS.md).
 - Keep stdout exclusive to the stdio runner. Use `Log.write` with safe, bounded fields. Do not log tool inputs, resource bodies, session identifiers or secrets.
 
 ## Editing and review

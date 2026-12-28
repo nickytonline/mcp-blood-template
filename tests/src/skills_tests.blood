@@ -9,8 +9,9 @@ test "skills list, get, directory and read agree over HTTP and stdio" {
         let entry = list.get("skills")?.at(0)?
         let uri = "\"uri\":\"$SKILL\""
         assert modern(port, "skills/get", uri)?.get("skill")? == entry
-        let manifest = modern(port, "tools/call", r#""name":"skill_manifest","arguments":{"name":"example-server"}"#)?
-        assert entry == manifest.get("structuredContent")?
+        let file = modern(port, "resources/read", uri)?.get("contents")?.at(0)?
+        assert file.get("uri")?.as_str() == .Some(SKILL)
+        assert file.get("text")?.as_str() is .Some(text) && text.contains("check_pulse")
         let root = r#""uri":"skill://example-server""#
         let dir = modern(port, "resources/directory/read", root)?
         assert dir.get("resources")?.len() == 1

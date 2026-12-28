@@ -1,53 +1,60 @@
 namespace template
 
-priv const MESSAGE_KEY: str = "message"
+priv const LABEL_KEY: str = "label"
 
 @derive(std.Json)
-priv struct Accepted { message: str }
+@std.Json(deny_unknown_fields)
+priv struct SampleLabel { label: str }
 
 @derive(std.Json)
-priv struct ElicitedEcho {
-    echo: Option<str>
-    @std.Json(omit_empty: true)
-    reason: Option<str> = .None
+@std.Json(rename_all: "camelCase")
+priv struct SkippedDraw {
+    sample_id: Option<str> = .None
+    reason: str
 }
 
 priv fn elicit_tool() -> mcp.Tool fails { mcp.Error } {
     let input = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
     let output = mcp.Schema.parse(r#"{
         "type":"object","properties":{
-            "echo":{"anyOf":[{"type":"string"},{"type":"null"}]},
-            "reason":{"type":"string","description":"Why no message was echoed"}
-        },"required":["echo"],"additionalProperties":false
+            "sampleId":{"anyOf":[{"type":"string"},{"type":"null"}]},
+            "label":{"type":"string","minLength":1,"maxLength":48},
+            "bloodType":{"type":"string"},"drawnAt":{"type":"string"},
+            "readyAt":{"type":"string"},"status":{"type":"string"},
+            "reason":{"type":"string","description":"Why the draw was skipped"}
+        },"required":["sampleId"],"additionalProperties":false
     }"#)?
-    mcp.Tool.new("elicit_echo", "Ask the user for a non-sensitive message to echo using a form.", move input)
-        .with_title("Elicit Echo")
+    let hints = read_only()
+    hints.idempotent_hint = .Some(false)
+    mcp.Tool.new("draw_labeled_sample", "Ask for a fictional label, then draw a simulated MCP sample. Only the receipt includes the label.", move input)
+        .with_title("Draw Labeled Sample")
         .with_output_schema(move output)
-        .with_annotations(read_only())
+        .with_annotations(hints)
 }
 
-priv fn elicit_echo(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
-    fails { std.json.Bad, mcp.Error, elicitation.Error } {
-    if call.arguments_raw != "{}" { return mcp.Tool.Result.error("elicit_echo takes no arguments.") }
-    match elicitation.answer<Accepted>(request, MESSAGE_KEY)? {
+priv fn draw_labeled_sample(call: mcp.Tool.Call, request: [u8], mut ask: Option<elicitation.Form>) -> mcp.Tool.Result
+    needs { std.sys.Clock, std.sys.Random } fails { std.json.Bad, mcp.Error, elicitation.Error } {
+    let _ = call.decode<DrawArgs>()?
+    match elicitation.answer<SampleLabel>(request, LABEL_KEY)? {
         .Ask => {
-            let message = "What would you like to echo?"
+            let message = "What should I put on the sample label?"
             let schema = std.json.Value.parse(r#"{
                 "type":"object",
-                "properties":{"message":{"type":"string","title":"Message","description":"A non-sensitive message to echo back"}},
-                "required":["message"]
+                "properties":{"label":{"type":"string","title":"Sample label","description":"Use a fictional label. No personal or medical information.","minLength":1,"maxLength":48}},
+                "required":["label"]
             }"#)?
-            ask = .Some(elicitation.Form { key: MESSAGE_KEY, message: message.clone(), requested_schema: schema })
+            ask = .Some(elicitation.Form { key: LABEL_KEY, message: message.clone(), requested_schema: schema })
             // Session owns completion and the wire ID. The adapter projects
             // this prompt into an input_required result before writing.
             mcp.Tool.Result.text(message)
         }
-        .Accept(content) => mcp.Tool.Result.structured(ElicitedEcho { echo: .Some(content.message) })?,
-        .Decline => mcp.Tool.Result.structured(ElicitedEcho {
-            echo: .None, reason: .Some("User declined to provide a message"),
-        })?,
-        .Cancel => mcp.Tool.Result.structured(ElicitedEcho {
-            echo: .None, reason: .Some("Elicitation was cancelled"),
-        })?,
+        .Accept(args) => {
+            if args.label.trim().is_empty() || std.text.char_count(args.label) > 48 {
+                return mcp.Tool.Result.error("Use a nonblank fictional label of at most 48 characters.")
+            }
+            draw_sample(.Some(args.label.clone()))?
+        }
+        .Decline => mcp.Tool.Result.structured(SkippedDraw { reason: "User declined the sample draw" })?,
+        .Cancel => mcp.Tool.Result.structured(SkippedDraw { reason: "Sample draw was cancelled" })?,
     }
 }

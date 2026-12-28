@@ -2,8 +2,8 @@ namespace template
 
 priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
 priv const READY: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
-priv const ECHO: str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"message":"private payload"}}}"#
-priv const MODERN: str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"message":"modern"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+priv const CHECK_PULSE: str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_pulse","arguments":{"label":"private payload"}}}"#
+priv const MODERN: str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_pulse","arguments":{"label":"modern"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
 priv const JSON_HEADERS: str = "Content-Type: application/json\r\n"
 
 test "stdio runner recovers after invalid input and keeps logs out of protocol output" {
@@ -11,15 +11,19 @@ test "stdio runner recovers after invalid input and keeps logs out of protocol o
     let bundle = Bundle {}
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     let session = new_session(server)?
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, BundledResources(bundle), StderrLog(config) } {
-        let bad = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"message":5}}}"#
-        std.sys.Stdio.Capture.feed_text("$INIT\n$READY\n$bad\n$ECHO")
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, ProcessUptime(0), BundledResources(bundle), StderrLog(config) } {
+        let bad = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"check_pulse","arguments":{"label":5}}}"#
+        std.sys.Stdio.Capture.feed_text("$INIT\n$READY\n$bad\n$CHECK_PULSE")
         serve_stdio(mut session)?
         let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
         assert lines.len() == 3
         assert std.json.Cursor.new(lines[1]).field("result")?.field("isError")?.as_bool()?
         let result = std.json.Cursor.new(lines[2]).field("result")?
-        assert result.field("structuredContent")?.field("echo")?.as_str()? == "private payload"
+        let data = result.field("structuredContent")?
+        assert data.field("label")?.as_str()? == "private payload"
+        assert data.field("pulse")?.as_str()? == "alive"
+        assert data.field("uptimeMs")?.as_u64()? == std.sys.Clock.now() / 1_000_000
+        assert data.field("timestampMs")?.as_u64()? == std.sys.Clock.wall().ns.to_u64() / 1_000_000
         let logs = std.sys.Stdio.Capture.stderr_text()?
         assert !logs.contains("private payload")
         assert logs.contains("toolName") && logs.contains("requestId")
@@ -32,7 +36,7 @@ test "HTTP routes health, modern calls and legacy sessions through the same serv
     let server = provide { std.sys.MemFs } { register_server(config, mut bundle)? }
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture,
-        BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server), Buffered
+        ProcessUptime(0), BundledResources(bundle), StderrLog(config), PublicAccess, HttpApp(server), Buffered
     } {
         let health = http.call(.Get, "/health")
         assert health.status == 200 && health.body is .Text(body) && body == r#"{"status":"ok"}"#
@@ -47,14 +51,14 @@ test "HTTP routes health, modern calls and legacy sessions through the same serv
         assert !id.is_empty()
         let headers = "${JSON_HEADERS}Mcp-Session-Id: $id\r\n"
         assert http.call(.Post, "/mcp", headers, READY).status == 202
-        let legacy = http.call(.Post, "/mcp", headers, ECHO)
+        let legacy = http.call(.Post, "/mcp", headers, CHECK_PULSE)
         assert legacy.body is .Text(data) && data.contains("private payload") && !data.contains("resultType")
         assert http.call(.Delete, "/mcp", headers).status == 204
-        assert http.call(.Post, "/mcp", headers, ECHO).status == 404
+        assert http.call(.Post, "/mcp", headers, CHECK_PULSE).status == 404
     }
 }
 
-test "modern resources/read and the manifest tool agree on the same skill" {
+test "modern resources/read and skills/get agree on the same skill" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         let config = Config {}
         let text = "---\nname: demo\ndescription: Test the template\n---\n# Hello\n"
@@ -63,10 +67,10 @@ test "modern resources/read and the manifest tool agree on the same skill" {
         let bundle = load_bundle("/skills")?
         let server = register_server(config, mut bundle)?
         let session = new_session(server)?
-        provide { BundledResources(bundle), StderrLog(config) } {
+        provide { ProcessUptime(0), BundledResources(bundle), StderrLog(config) } {
             let read = r#"{"jsonrpc":"2.0","id":"read","method":"resources/read","params":{"uri":"skill://demo/SKILL.md","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-            let tool = r#"{"jsonrpc":"2.0","id":"tool","method":"tools/call","params":{"name":"skill_manifest","arguments":{"name":"demo"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-            std.sys.Stdio.Capture.feed_text("$read\n$tool\n")
+            let get = r#"{"jsonrpc":"2.0","id":"get","method":"skills/get","params":{"uri":"skill://demo/SKILL.md","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+            std.sys.Stdio.Capture.feed_text("$read\n$get\n")
             serve_stdio(mut session)?
             assert session.phase() is .Uninitialized
             let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
@@ -77,7 +81,7 @@ test "modern resources/read and the manifest tool agree on the same skill" {
             let file = result.field("contents")?.index(0)?
             assert file.field("text")?.as_str()? == text
             let call = std.json.Cursor.new(lines[1]).field("result")?
-            let manifest = call.field("structuredContent")?
+            let manifest = call.field("skill")?
             let entry = manifest.field("resources")?.index(0)?
             assert entry.field("uri")?.as_str()? == file.field("uri")?.as_str()?
             assert entry.field("size")?.as_u64()? == text.len()

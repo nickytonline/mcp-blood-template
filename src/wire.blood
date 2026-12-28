@@ -30,7 +30,7 @@ priv layer WireOutput(request: std.bytes.Bytes, ask: Option<elicitation.Form>): 
 }
 
 priv fn flush_request(mut runner: mcp.stdio.Runner, mut session: mcp.Session, move line: std.bytes.Bytes) -> bool
-    needs { std.sys.Stdio, Resources, Log, std.sys.Clock, std.sys.Random } fails { mcp.stdio.Error } {
+    needs { std.sys.Stdio, Uptime, Resources, Log, std.sys.Clock, std.sys.Random } fails { mcp.stdio.Error } {
     let ask = dispatch(mut session, line.view_of())
     if !session.has_outbound() { return true }
     provide { WireOutput(line, ask) } { runner.flush(mut session)? }
@@ -39,7 +39,7 @@ priv fn flush_request(mut runner: mcp.stdio.Runner, mut session: mcp.Session, mo
 // Runner.next does not expose the request. Use the SDK's bounded line
 // framer for input and its Runner for output, including broken pipes.
 priv fn serve_stdio(mut session: mcp.Session)
-    needs { std.sys.Stdio, Resources, Log, std.sys.Clock, std.sys.Random } fails { mcp.stdio.Error } {
+    needs { std.sys.Stdio, Uptime, Resources, Log, std.sys.Clock, std.sys.Random } fails { mcp.stdio.Error } {
     let runner = mcp.stdio.Runner.new()
     let framer = mcp.LineFramer.new(session.max_message_bytes()) catch {
         mcp.Error { message, .. } => fail mcp.stdio.Error { kind: .InvalidConfig, message },

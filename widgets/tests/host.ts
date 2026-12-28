@@ -49,7 +49,7 @@ window.__e2e = events;
 async function main() {
   const params = new URLSearchParams(location.search);
   const serverUrl = new URL('/mcp', location.href);
-  const initialMessage = params.get('message') ?? 'Hello from the e2e host';
+  const initialLabel = params.get('label') ?? 'Lab console';
 
   const client = new Client(HOST_INFO, {
     capabilities: {
@@ -62,14 +62,14 @@ async function main() {
   await client.connect(new StreamableHTTPClientTransport(new URL(serverUrl)));
 
   const { tools } = await client.listTools();
-  const echoTool = tools.find((tool) => tool.name === 'echo');
-  if (!echoTool) {
-    throw new Error('Server did not advertise an "echo" tool');
+  const pulseTool = tools.find((tool) => tool.name === 'check_pulse');
+  if (!pulseTool) {
+    throw new Error('Server did not advertise check_pulse');
   }
 
-  const resourceUri = getToolUiResourceUri(echoTool);
+  const resourceUri = getToolUiResourceUri(pulseTool);
   if (!resourceUri) {
-    throw new Error('"echo" tool has no bound UI resource');
+    throw new Error('check_pulse has no bound UI resource');
   }
 
   const resource = await client.readResource({ uri: resourceUri });
@@ -152,7 +152,7 @@ async function main() {
   );
 
   if (params.has('public')) {
-    iframe.src = WIDGET_ORIGIN + '/widgets/echo.html';
+    iframe.src = WIDGET_ORIGIN + '/widgets/pulse.html';
   } else {
     iframe.srcdoc = content.text;
   }
@@ -160,10 +160,10 @@ async function main() {
   await initialized;
 
   const result = await client.callTool({
-    name: 'echo',
-    arguments: { message: initialMessage },
+    name: 'check_pulse',
+    arguments: { label: initialLabel },
   });
-  await bridge.sendToolInput({ arguments: { message: initialMessage } });
+  await bridge.sendToolInput({ arguments: { label: initialLabel } });
   await bridge.sendToolResult(result);
 
   events.ready = true;
