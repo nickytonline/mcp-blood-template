@@ -177,6 +177,7 @@ priv fn run_reactor(listener: std.os.Fd, signals: std.sys.SignalWatcher,
     if !http.WorkerLane.claim_reactor(id, http.OffloadWake.from_waker(reactor.waker()?)) {
         fail std.sys.io(std.sys.IoKind.Invalid, "HTTP worker lane is unavailable")
     }
+    let closing: Vec<http.ConnId> = []
     while !reactor.is_drained() && !std.tasks.scope_cancelled() {
         // SignalCycle.begin drains SSE sockets immediately. Take the wait
         // explicitly so the terminal JSON-RPC result can be queued first.
@@ -185,19 +186,34 @@ priv fn run_reactor(listener: std.os.Fd, signals: std.sys.SignalWatcher,
         let now = http.Now { ms: std.sys.Clock.now() / 1_000_000, date: http.date_header(time) }
         let stopping = !reactor.is_draining() && std.sys.Signals.try_recv(signals)? is .Some(_)
         if !stopping { reactor.dispatch_exchange_sockets(sockets, router, session, now)? }
-        if stopping || cycle.due(reactor, now.ms).is_some() {
+        let draining = stopping || reactor.is_draining()
+        if draining || cycle.due(reactor, now.ms).is_some() {
             let wall = time.ns.to_u64() / 1_000_000
             std.sync.Shared.with_mutex(live, { mut items =>
-                // A client may disconnect before its worker finishes.
+                // Blood 0.0.25 reserves an SSE slot while a worker runs.
+                // on_send marks it ready once the response has been accepted.
                 items.retain({ item => reactor.is_stream_alive(item.connection) })
-                for i in 0..items.len() {
-                    if !items[i].ready { continue }
+                let i: u64 = 0
+                while i < items.len() {
                     let conn = items[i].connection
-                    let keep = send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall, stopping)
-                    if !keep && !stopping { let _ = reactor.close_stream_sockets(sockets, conn) }
+                    if !items[i].ready || send_due(mut items[i].stream, conn, mut reactor, sockets, now.ms, wall, draining) {
+                        i += 1
+                    } else {
+                        // Retire once. A queued final response can span ticks.
+                        let ended = items.swap_remove(i) ?? break
+                        closing.push(ended.connection)
+                    }
                 }
             })
         }
+        // Never close a socket while holding the registry lock. Closing can
+        // deliver on_close, and the final JSON-RPC frame must flush first.
+        closing.retain({ conn =>
+            let queued = reactor.stream_queued(conn) ?? return false
+            if queued != 0 { return true }
+            let _ = reactor.close_stream_sockets(sockets, conn)
+            false
+        })
         let action: http.TickAction = if stopping { .Stop } else { .Continue }
         cycle.end(mut reactor, mut sockets, now, action)
     }

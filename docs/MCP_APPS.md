@@ -33,7 +33,7 @@ Blood serves only known UI entries from the startup snapshot. It does not use in
 - The build inlines the matching TypeScript entry with esbuild and marks the script with `<script data-mcp-app>`. Blood uses that exact marker to identify interactive documents. If you supply prebuilt HTML, add the marker only to a script that implements the Apps handshake. CSS lives inside the document. This keeps the runtime independent of a JS server, a CDN and WebAssembly. The example uses the browser DOM directly. Render messages with `textContent`. Only enable actions advertised by the host, and send chat or context changes on explicit clicks.
 - To add another tool and UI, see [add-widget](../.agents/skills/add-widget/SKILL.md). See [Blood API gaps](UPSTREAM.md) before adding external scripts, permissions or network calls.
 
-The example adapts the app workflow and browser test from [Pomerium's TypeScript template](https://github.com/pomerium/mcp-app-typescript-template/tree/94b0e01b51e009857ed33043692a1646f144a47f). The [test host](../widgets/tests/host.ts) is adapted under [Apache-2.0](../widgets/tests/LICENSE).
+The Pulse HTML and TypeScript controller implement a workflow inspired by [Pomerium's TypeScript template](https://github.com/pomerium/mcp-app-typescript-template/tree/94b0e01b51e009857ed33043692a1646f144a47f). The [test host](../widgets/tests/host.ts) adapts Pomerium’s `e2e/host/host.entry.ts` under [Apache-2.0](../widgets/tests/LICENSE). The [Pulse controller](../widgets/src/pulse.ts) uses the browser DOM and the Apps SDK directly and is covered by the repository’s [MIT license](../LICENSE).
 
 ## Verify
 

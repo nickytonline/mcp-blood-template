@@ -136,6 +136,8 @@ git apply -p2 "$tmp/demo.patch"
 cat <<'NEXT'
 
 Blood Lab removed. Review git diff, rebuild the server and restart your client.
+If you built interactive widgets locally, run npm --prefix widgets run build
+before restarting so widgets/dist reflects the updated templates.
 
 Ask your coding agent
   Use the create-mcp-tool skill to add count_bytes. Take a string called text,

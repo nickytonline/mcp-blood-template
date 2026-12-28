@@ -134,6 +134,22 @@ test "concurrent push streams deliver correlated events and heartbeats while HTT
     }
 }
 
+test "reopening streams delivers an active message for each new connection" {
+    provide { std.sys.Host } {
+        let port = free_port()?
+        let child = start(port)?
+        defer stop(move child)
+        for _ in 0..12 {
+            let client = listen(port, "lab.pulse", PULSE_FIELDS)?
+            defer std.sys.IoChild.abort(move client)
+            let buffer = std.bytes.Bytes.new()
+            let active = read_event(mut client, mut buffer, "active")?
+            assert active.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
+        }
+        let _ = request(port, "GET", "/health", 200)?
+    }
+}
+
 test "graceful shutdown completes an active stream before draining HTTP sockets" {
     provide { std.sys.Host } {
         let port = free_port()?
@@ -153,6 +169,7 @@ test "graceful shutdown completes an active stream before draining HTTP sockets"
                 assert frame.get("id")?.as_str() is .Some("request-1")
                 assert result.get("resultType")?.as_str() is .Some("complete")
                 assert result.get("_meta")?.get("io.modelcontextprotocol/subscriptionId")?.as_str() is .Some("request-1")
+                assert !complete
                 complete = true
             }
         }

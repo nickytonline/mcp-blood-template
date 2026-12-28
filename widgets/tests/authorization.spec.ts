@@ -112,11 +112,12 @@ test("public discovery, code + PKCE, refresh, revocation and public HTML", async
 });
 
 test("OAuth protects event discovery and live delivery while the iframe remains public", async ({ page }) => {
+  test.setTimeout(60_000);
   function events(method: "events/list" | "events/stream", token?: string) {
     const stream = method === "events/stream";
     return fetch(server + "/mcp", {
       method: "POST",
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(stream ? 45_000 : 8_000),
       headers: {
         Accept: "application/json, text/event-stream",
         "Content-Type": "application/json",
@@ -156,6 +157,17 @@ test("OAuth protects event discovery and live delivery while the iframe remains 
     expect(frames[0].method).toBe("notifications/events/active");
     expect(frames[1].params._meta["io.modelcontextprotocol/subscriptionId"]).toBe("live");
     expect((await fetch(server + "/widgets/pulse.html")).status).toBe(200);
+    // The token outlives the 30-second stream grant. Completion must be
+    // delivered exactly once, followed by EOF without a client cancellation.
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += value;
+    }
+    const all = text.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    expect(all.filter(frame => frame.result)).toHaveLength(1);
+    expect(all.at(-1)).toMatchObject({ id: "live", result: { resultType: "complete" } });
+    expect((await fetch(server + "/health")).status).toBe(200);
   } finally {
     await reader.cancel();
   }
